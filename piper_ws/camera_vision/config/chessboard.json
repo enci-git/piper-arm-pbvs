@@ -1,0 +1,10 @@
+{
+  "inner_corners": [
+    11,
+    8
+  ],
+  "square_mm": 20,
+  "source": "User measured square side corrected to 20 mm",
+  "physical_size_confirmed": true,
+  "approx_camera_distance_m": 0.47
+}

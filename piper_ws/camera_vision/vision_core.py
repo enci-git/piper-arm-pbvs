@@ -1,0 +1,155 @@
+"""Shared pose estimation and validity state for live and recorded D435 images."""
+import time
+
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+class TargetEstimator:
+    def __init__(self, calibration, board, square_mm, marker_size=None):
+        self.calibration = calibration
+        self.K = np.asarray(calibration['k'], dtype=float).reshape(3, 3)
+        self.D = np.asarray(calibration['d'], dtype=float)
+        self.board = tuple(board) if board else None
+        self.detector = None
+        self.previous_corners = None
+        if board:
+            self.points = np.zeros((board[0] * board[1], 3))
+            self.points[:, :2] = np.mgrid[0:board[0], 0:board[1]].T.reshape(-1, 2) * square_mm / 1000
+            self.points[:, :2] -= self.points[:, :2].mean(axis=0)
+        else:
+            from pathlib import Path
+            from detector import Detector
+            self.detector = Detector(str(Path(__file__).resolve().parents[1] / 'pbvs_sim/runs/target_pretrained/weights/best.onnx'), .25)
+            self.points = None
+            if marker_size:
+                w, h = marker_size
+                self.points = np.array([[-w, -h, 0], [w, -h, 0], [w, h, 0], [-w, h, 0]]) / 2000
+
+    def corners(self, image):
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if self.board:
+            small = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+            found, points = cv2.findChessboardCornersSB(small, self.board, cv2.CALIB_CB_NORMALIZE_IMAGE)
+            if not found:
+                return None, ''
+            points = (points * 2).astype(np.float32)
+            cv2.cornerSubPix(gray, points, (5, 5), (-1, -1),
+                             (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 40, .001))
+            points = points.reshape(-1, 2).astype(float)
+            # A symmetric board may reverse its indexing between frames.
+            if self.previous_corners is not None:
+                forward = np.linalg.norm(points - self.previous_corners)
+                backward = np.linalg.norm(points[::-1] - self.previous_corners)
+                if backward < forward:
+                    points = points[::-1].copy()
+            self.previous_corners = points.copy()
+            return points, ''
+        detection = self.detector.predict(image)
+        if detection is None:
+            return None, ''
+        left, top, right, bottom = detection.box
+        h, w = image.shape[:2]
+        x0, x1 = max(0, int(left) - 10), min(w, int(right) + 10)
+        y0, y1 = max(0, int(top) - 10), min(h, int(bottom) + 10)
+        if x1 <= x0 or y1 <= y0:
+            return None, detection.confidence
+        hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        hue, sat, val = cv2.split(hsv)
+        masks = [(hue < 12) | (hue > 165), (hue >= 45) & (hue < 95),
+                 (hue >= 95) & (hue < 135), (hue >= 15) & (hue < 43)]
+        points = []
+        for mask, landmark in zip(masks, detection.corners):
+            _, _, stats, centers = cv2.connectedComponentsWithStats((mask & (sat > 60) & (val > 50)).astype(np.uint8))
+            candidates = centers[1:][stats[1:, cv2.CC_STAT_AREA] >= 15] + [x0, y0]
+            if not len(candidates):
+                return None, detection.confidence
+            points.append(candidates[np.argmin(np.linalg.norm(candidates - landmark, axis=1))])
+        points = np.asarray(points, dtype=float)
+        return (points if cv2.isContourConvex(points.astype(np.float32)) else None), detection.confidence
+
+    def measure(self, image, depth=None, encoding='', sync_dt_ms=None, driver=None):
+        started = time.monotonic()
+        if (image.shape[1], image.shape[0]) != (self.calibration['width'], self.calibration['height']):
+            raise ValueError('Image size does not match the supplied calibration')
+        result = dict(status='no_detection', confidence='', depth_status='no_pair',
+                      sync_dt_ms=sync_dt_ms if sync_dt_ms is not None else '')
+        points, confidence = self.corners(image)
+        result['confidence'] = confidence
+        if points is None:
+            result['processing_ms'] = (time.monotonic() - started) * 1000
+            return result, image
+        preview = image.copy()
+        for x, y in np.round(points).astype(int):
+            cv2.circle(preview, (x, y), 2, (0, 255, 255), 1)
+        if self.points is None:
+            result['status'] = 'dimensions_required'
+            return result, preview
+        try:
+            ok, rvec, tvec = cv2.solvePnP(self.points, points, self.K, self.D)
+        except cv2.error:
+            ok = False
+        result['status'] = 'pnp_rejected'
+        if not ok or tvec[2, 0] <= 0:
+            return result, preview
+        projected, _ = cv2.projectPoints(self.points, rvec, tvec, self.K, self.D)
+        error = np.sqrt(np.mean(np.sum((projected.reshape(-1, 2) - points) ** 2, axis=1)))
+        result['reprojection_px'] = float(error)
+        if error >= 3:
+            return result, preview
+        result['status'] = 'valid'
+        result.update(zip(('x_m', 'y_m', 'z_m'), tvec.ravel().tolist()))
+        rotation = Rotation.from_rotvec(rvec.ravel())
+        result.update(zip(('qx', 'qy', 'qz', 'qw'), rotation.as_quat().tolist()))
+        result.update(zip(('rx_deg', 'ry_deg', 'rz_deg'), rotation.as_euler('xyz', degrees=True).tolist()))
+        cv2.drawFrameAxes(preview, self.K, self.D, rvec, tvec, .03)
+        if driver and driver.get('model') in ('plumb_bob', 'rational_polynomial'):
+            dk = np.asarray(driver['k']).reshape(3, 3)
+            ok_driver, _, td = cv2.solvePnP(self.points, points, dk, np.asarray(driver['d']))
+            if ok_driver:
+                result['driver_pnp_z_m'] = float(td[2, 0])
+        if depth is not None:
+            result['depth_status'] = 'unsupported_encoding'
+            if encoding in ('16UC1', '32FC1'):
+                result['depth_status'] = 'shape_mismatch'
+                if depth.shape == image.shape[:2]:
+                    x, y = np.round(points.mean(axis=0)).astype(int)
+                    result['depth_status'] = 'out_of_bounds'
+                    if 3 <= x < depth.shape[1] - 3 and 3 <= y < depth.shape[0] - 3:
+                        patch = depth[y-3:y+4, x-3:x+4]
+                        values = patch[np.isfinite(patch) & (patch > 0)]
+                        result['depth_status'] = 'invalid_depth'
+                        if len(values) >= 10:
+                            measured = float(np.median(values)) * (.001 if encoding == '16UC1' else 1.)
+                            ray = np.r_[cv2.undistortPoints(np.array([[[x, y]]], dtype=float), self.K, self.D).reshape(2), 1.]
+                            normal = rotation.as_matrix()[:, 2]
+                            denominator = normal @ ray
+                            if abs(denominator) > 1e-6:
+                                expected = float(normal @ tvec.ravel() / denominator)
+                                result.update(depth_status='valid', depth_m=measured,
+                                              pnp_depth_at_sample_m=expected,
+                                              depth_minus_pnp_mm=(measured - expected) * 1000)
+        result['processing_ms'] = (time.monotonic() - started) * 1000
+        return result, preview
+
+
+class ObservationState:
+    def __init__(self, timeout=.75):
+        self.timeout = timeout
+        self.state = 'LOST'
+        self.streak = 0
+        self.last_valid = None
+
+    def update(self, now, valid=None):
+        if self.last_valid is not None and now - self.last_valid > self.timeout:
+            self.streak = 0
+            self.state = 'LOST'
+        if valid is False:
+            self.streak = 0
+            self.state = 'LOST'
+        elif valid is True:
+            self.last_valid = now
+            self.streak += 1
+            self.state = 'TRACKING' if self.streak >= 2 else 'REACQUIRING'
+        return self.state
