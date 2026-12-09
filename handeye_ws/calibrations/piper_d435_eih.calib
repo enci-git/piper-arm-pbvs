@@ -1,0 +1,20 @@
+parameters:
+  name: piper_d435_eih
+  calibration_type: eye_in_hand
+  robot_base_frame: base_link
+  robot_effector_frame: link6
+  tracking_base_frame: camera_link
+  tracking_marker_frame: marker_582
+  freehand_robot_movement: true
+  move_group_namespace: /
+  move_group: manipulator
+transform:
+  translation:
+    x: -0.05894416990395092
+    y: 0.016159901802309022
+    z: 0.06274606900279198
+  rotation:
+    x: 0.013935648066562804
+    y: -0.7154864269386755
+    z: 0.02737709665187239
+    w: 0.6979509045473083
