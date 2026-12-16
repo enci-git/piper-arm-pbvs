@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import signal
 import math
+import os
+import hashlib
 import sqlite3
 import sys
 from threading import Lock, Thread
@@ -24,7 +26,8 @@ from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Bool, String
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pbvs_sim'))
+vision_root = Path(os.environ.get('PIPER_VISION_ROOT', Path(__file__).resolve().parents[1] / 'pbvs_sim'))
+sys.path.insert(0, str(vision_root))
 from vision_core import ObservationState, TargetEstimator
 
 PREFIX = '/camera/camera/'
@@ -288,7 +291,11 @@ def live(args, estimator, recorder):
                 measured['status'] = 'stale_image'
             with lock:
                 tracking = state.update(time.monotonic(), measured['status'] == 'valid')
-            measured.update(wall=time.monotonic(), stamp=t, source='live', state=tracking)
+            measured.update(wall=time.monotonic(), stamp=t, source='replay' if args.replay else 'live',
+                            frame_id=rgb.header.frame_id, state=tracking,
+                            intrinsics_sha256=args.intrinsics_sha256,
+                            board_mm=[args.width_mm, args.height_mm], confidence_gate=args.confidence,
+                            weights_sha256=estimator.weights_digest)
             if tracking == 'TRACKING' and measured['status'] == 'valid':
                 pose = PoseStamped()
                 pose.header = rgb.header
@@ -314,6 +321,7 @@ def live(args, estimator, recorder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--confidence', type=float, default=.25)
     parser.add_argument('--board', nargs=2, type=int)
     parser.add_argument('--square-mm', type=float)
     parser.add_argument('--width-mm', type=float)
@@ -341,9 +349,13 @@ def main():
     if args.seconds < 0 or not math.isfinite(args.seconds):
         parser.error('Duration must be finite and nonnegative; 0 means continuous')
     cv2.setNumThreads(1)
-    calibration = json.loads(Path(args.calibration).read_text())
+    if not 0 < args.confidence <= 1:
+        parser.error('invalid confidence')
+    data = Path(args.calibration).read_bytes()
+    args.intrinsics_sha256 = hashlib.sha256(data).hexdigest()
+    calibration = json.loads(data)
     estimator = TargetEstimator(calibration, args.board, args.square_mm,
-                                (args.width_mm, args.height_mm) if args.width_mm else None)
+                                (args.width_mm, args.height_mm) if args.width_mm else None, confidence=args.confidence)
     recorder = Recorder(args, calibration)
     diagnostics = {}
     try:

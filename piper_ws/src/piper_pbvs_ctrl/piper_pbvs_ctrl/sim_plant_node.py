@@ -60,8 +60,8 @@ class PiperSimPlantNode(Node):
         self._rng = np.random.default_rng(42)
         self._t0 = time.monotonic()
 
-        self.create_subscription(JointState, 'joint_ctrl_single', self._on_cmd, 10)
-        self._joint_pub = self.create_publisher(JointState, 'joint_states_single', 10)
+        self.create_subscription(JointState, '/pbvs/plant/reference', self._on_cmd, 10)
+        self._joint_pub = self.create_publisher(JointState, '/pbvs/plant/measured', 10)
         self._hole_pub = self.create_publisher(PoseStamped, '/hole_pose_in_camera', 10)
 
         self.create_timer(0.01, self._on_sim_step)  # 100 Hz plant

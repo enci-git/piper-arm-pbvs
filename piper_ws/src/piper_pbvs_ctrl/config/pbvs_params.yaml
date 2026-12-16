@@ -1,8 +1,8 @@
 piper_pbvs_node:
   ros__parameters:
     # 话题与坐标系配置
-    joint_state_topic: "joint_states_single"
-    joint_cmd_topic: "joint_ctrl_single"
+    joint_state_topic: "/pbvs/plant/measured"
+    joint_cmd_topic: "/pbvs/plant/reference"
     hole_pose_topic: "/hole_pose_in_camera"
     base_frame: "base_link"
     flange_source_frame: "link6"
@@ -29,4 +29,4 @@ piper_pbvs_node:
     kp_rot_near: 2.2
     max_lin_vel: 0.30
     max_ang_vel: 1.2
-    enable_control: true
+    enable_control: false

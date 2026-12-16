@@ -7,12 +7,13 @@ from scipy.spatial.transform import Rotation
 
 
 class TargetEstimator:
-    def __init__(self, calibration, board, square_mm, marker_size=None):
+    def __init__(self, calibration, board, square_mm, marker_size=None, confidence=.25):
         self.calibration = calibration
         self.K = np.asarray(calibration['k'], dtype=float).reshape(3, 3)
         self.D = np.asarray(calibration['d'], dtype=float)
         self.board = tuple(board) if board else None
         self.detector = None
+        self.weights_digest = None
         self.previous_corners = None
         if board:
             self.points = np.zeros((board[0] * board[1], 3))
@@ -21,7 +22,13 @@ class TargetEstimator:
         else:
             from pathlib import Path
             from detector import Detector
-            self.detector = Detector(str(Path(__file__).resolve().parents[1] / 'pbvs_sim/runs/target_pretrained/weights/best.onnx'), .25)
+            import os
+            import hashlib
+            root = os.environ.get('PIPER_VISION_ROOT')
+            model = (Path(root) if root else Path(__file__).resolve().parents[1] /
+                     'pbvs_sim/runs/target_pretrained/weights') / 'best.onnx'
+            self.weights_digest = hashlib.sha256(model.read_bytes()).hexdigest()
+            self.detector = Detector(str(model), confidence)
             self.points = None
             if marker_size:
                 w, h = marker_size

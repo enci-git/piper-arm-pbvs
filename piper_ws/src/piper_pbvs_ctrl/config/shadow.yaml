@@ -1,0 +1,22 @@
+# Observation / numerical analysis only. Never used as motion permission.
+frame: camera_color_optical_frame
+hz: 50
+image_age: 0.15
+joint_age: 0.15
+pair_skew: 0.03
+depth_mm: 10
+tcp_m: [0, 0, 0.1358]
+tcp_rpy: [0, 0, 0]
+joint_scale: 0.18
+standoff_m: 0.15
+controller: alignment
+pbvs:
+  kp_pos: 7.0
+  kp_rot: 3.0
+  lead_s: 0.022
+  max_lin_vel: 0.06
+  max_ang_vel: 0.35
+  max_lin_acc: 1.8
+  max_ang_acc: 5.0
+  ff_gain: 1.0
+  max_target_vel_est: 0.135

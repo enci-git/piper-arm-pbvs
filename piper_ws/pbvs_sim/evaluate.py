@@ -49,6 +49,8 @@ def main():
             i -= 1
         return truth[i] if abs(timestamps[i] - sim) <= .12 else None
 
+    control_path = Path(args.servo).with_suffix(".control.csv")
+    controls = read(control_path) if control_path.exists() else []
     for phase in ("initial", "static_offset", "moving", "hidden", "reappeared"):
         stats = []
         hold_samples = []
@@ -81,33 +83,50 @@ def main():
                           np.degrees((est_r.inv() * rotation).magnitude()),
                           1000 * np.linalg.norm(cam - goal),
                           np.degrees((cam_r.inv() * cam_target_rot * target_to_tcp).magnitude())))
+        ticks = [(r, actual) for r in controls
+                 if (actual := nearest(float(r["sim"]))) and actual["phase"] == phase]
         print(f"{phase}: {len(stats)}/{count} visual poses")
+        if len(hold_samples) >= 2:
+            end = hold_samples[-1][0]
+            tail = np.array([p for t, p in hold_samples if end - t <= 1.])
+            if len(tail) >= 2:
+                displacement = np.linalg.norm(tail[:, None] - tail[None, :], axis=-1)
+                print(f"  Controlled frame max displacement during last hidden sim second: {1000 * displacement.max():.2f} mm")
+        if ticks and phase == "moving":
+            # Score every control tick, even when vision drops or publication stops.
+            errors = []
+            for tick, actual in ticks:
+                rot = Rotation.from_quat(vector(actual, "qx qy qz qw"))
+                goal = vector(actual, "x y z") - rot.apply([0, 0, distance])
+                errors.append(1000 * np.linalg.norm(vector(tick, "tcp_x tcp_y tcp_z") - goal))
+            print_distribution("All control ticks position mm", errors)
+            print(f"  Mean: {np.mean(errors):.2f} mm, below 5 mm: "
+                  f"{np.mean(np.array(errors) < 5):.2%} of {len(errors)} ticks")
         if not stats:
-            if len(hold_samples) >= 2:
-                end = hold_samples[-1][0]
-                tail = np.array([p for t, p in hold_samples if end - t <= 1.])
-                if len(tail) >= 2:
-                    displacement = np.linalg.norm(tail[:, None] - tail[None, :], axis=-1)
-                    print(f"  Controlled frame max displacement during last hidden sim second: {1000 * displacement.max():.2f} mm")
             continue
         rows, pnp, pnp_angle, position, angle = zip(*stats)
-        transmitted = [r for r in rows if r["commanded"] == "1"]
+        command_rows = [r for r, _ in ticks] if controls else rows
+        transmitted = [r for r in command_rows if r["commanded"] == "1"]
         print(f"  Commands: {len(transmitted)}, {rate(transmitted, 'wall'):.2f} wall Hz, "
               f"{rate(transmitted, 'sim'):.2f} sim Hz")
         print_distribution("PnP position error mm", pnp)
         print_distribution("PnP angle error deg", pnp_angle)
         print_distribution("Controlled frame position error mm", position)
         print_distribution("Controlled frame angle error deg", angle)
+        if phase == "moving":
+            print(f"  Below 5 mm on matched visual frames: {np.mean(np.array(position) < 5):.2%}")
         if phase == "moving" and len(tracks) > 5:
             path = np.asarray(tracks)
             print(f"  Controlled frame Y excursion: {1000 * np.ptp(path[:, 0]):.1f} mm, "
                   f"target-induced reference excursion: {1000 * np.ptp(path[:, 1]):.1f} mm, "
                   f"zero-lag correlation: {np.corrcoef(path.T)[0, 1]:.2f}")
-        if phase == "static_offset":
+        if phase in ("static_offset", "reappeared"):
+            phase_end = max(float(r["sim"]) for r in truth if r["phase"] == phase)
             settled = [(row, pos, rot) for row, _, _, pos, rot in stats
-                       if float(row["sim"]) >= float(rows[-1]["sim"]) - 1.]
-            print(f"  Last 1 sim second medians: {np.median([s[1] for s in settled]):.2f} mm, "
-                  f"{np.median([s[2] for s in settled]):.2f} deg")
+                       if float(row["sim"]) >= phase_end - 1.]
+            if settled:
+                print(f"  Last 1 sim second medians: {np.median([s[1] for s in settled]):.2f} mm, "
+                      f"{np.median([s[2] for s in settled]):.2f} deg")
             first_phase = next(float(r["sim"]) for r in truth if r["phase"] == phase)
             for i, (row, _, _, pos, rot) in enumerate(stats):
                 stamp = float(row["sim"])

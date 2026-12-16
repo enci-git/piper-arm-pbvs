@@ -8,6 +8,8 @@ label="${2:-trial}"
 weights="${3:-runs/target_pretrained/weights/best.onnx}"
 mode="${4:---enable-motion}"
 mkdir -p results
+exec 9>results/simulation.lock
+flock -n 9 || { echo "已有面板或自动实验正在运行。" >&2; exit 1; }
 prefix="results/$label"
 if [ -f "$prefix.servo.csv" ]; then
     echo "Trial output already exists. Choose another label." >&2
@@ -16,7 +18,9 @@ fi
 test -f "$weights"
 gz world -p 0
 python3 target_motion.py --reset --log "$prefix.reset.csv"
-python3 ../piper_control/piper_command.py joints 0.25 0.35 -0.45 0.20 0.15 -0.20 >"$prefix.start.log" 2>&1
+start=$(python3 -c 'import numpy as np; print(*np.load("scene.npz")["q_start"])')
+read -ra angles <<< "$start"
+python3 ../piper_control/piper_command.py joints "${angles[@]}" >"$prefix.start.log" 2>&1
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 YOLO_AUTOINSTALL=false
 .venv/bin/python -u pbvs.py --weights "$weights" --seconds 240 --log "$prefix.servo.csv" --preview "$prefix.preview.png" "$mode"     >"$prefix.servo.log" 2>&1 &
 servo_pid=$!
@@ -50,5 +54,6 @@ if [ "$ready" -ne 1 ]; then
     exit 1
 fi
 python3 -u target_motion.py --speed "$speed" --log "$prefix.truth.csv" | tee "$prefix.scenario.log"
+kill -0 "$servo_pid" || { echo "Servo exited during scenario. See $prefix.servo.log" >&2; exit 1; }
 cleanup
 python3 evaluate.py "$prefix.servo.csv" "$prefix.truth.csv" | tee "$prefix.summary.txt"

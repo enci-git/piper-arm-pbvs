@@ -10,7 +10,7 @@ if [ "$session" != "$pid" ] || [[ "$command" != *"ros2 launch $PWD/vision_sim.la
     echo "No managed vision simulation found for PID $pid." >&2
     exit 1
 fi
-kill -TERM -- "-$session"
+kill -INT "$pid"
 for i in $(seq 1 20); do
     if ! ps -s "$session" -o stat= | grep -q '^[^Z]'; then exit 0; fi
     sleep .5

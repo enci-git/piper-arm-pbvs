@@ -1,6 +1,7 @@
 """Build the eye-in-hand PiPER description and Gazebo target world."""
 
 from pathlib import Path
+import os
 import sys
 import xml.etree.ElementTree as ET
 
@@ -9,7 +10,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import xacro
 
-Q_START = [0.25, 0.35, -0.45, 0.20, 0.15, -0.20]
+LEGACY_START = [0.25, 0.35, -0.45, 0.20, 0.15, -0.20]
+# Keep the wrist away from its singularity over the target's Y sweep.
+STARTS = {"legacy": LEGACY_START, "tracking": [.25, 1.5, -2.1, .05, .65, -.05],
+          "alignment": [.25, 1.3, -1.4, .05, .6, -.05]}
+Q_START = STARTS[os.environ.get("PBVS_START", "tracking")]
 POINTS = np.array([[-.057, -.040, 0], [.057, -.040, 0],
                    [.057, .040, 0], [-.057, .040, 0]])
 COLORS = np.array([[245, 44, 42], [60, 227, 66], [58, 106, 255], [247, 214, 32]])
@@ -44,15 +49,19 @@ def visual(name, position, size, color):
 
 
 def generate(directory):
+    sensor_type = "camera" if os.getenv("PBVS_PANEL") == "1" else "depth"
+    width, height = {"320": (320, 240), "640": (640, 480)}[os.getenv("PBVS_WIDTH", "640")]
     share = Path(get_package_share_directory("piper_description"))
     root = ET.fromstring(xacro.process_file(str(share / "urdf/piper_description_gazebo.xacro")).toxml())
     origin, orientation = pose_chain(root, Q_START)
     # Gripper fingers extend along link6 +Z. Mount above their centreline.
-    forward = orientation.apply([0., 0., 1.])
+    # Preserve the physical camera mount across start configurations.
+    _, mount_reference = pose_chain(root, LEGACY_START)
+    forward = mount_reference.apply([0., 0., 1.])
     up = np.array([0., 0., 1.])
     up -= forward * np.dot(up, forward)
     up /= np.linalg.norm(up)
-    up_local = orientation.inv().apply(up)
+    up_local = mount_reference.inv().apply(up)
     mount_local = .095 * up_local + np.array([0., 0., .050])
     # Camera body X forward, Y left, Z up.
     camera_x = np.array([0., 0., 1.])
@@ -78,10 +87,10 @@ def generate(directory):
         <child link="pbvs_camera_link"/><origin xyz="{mount_xyz}" rpy="{mount_rpy}"/></joint>""",
         f"""<joint name="pbvs_camera_optical" type="fixed"><parent link="pbvs_camera_link"/>
         <child link="pbvs_camera_optical_frame"/><origin xyz="0 0 0" rpy="{optical_rpy}"/></joint>""",
-        """<gazebo reference="pbvs_camera_link"><sensor name="pbvs_rgbd" type="depth">
+        f"""<gazebo reference="pbvs_camera_link"><sensor name="pbvs_rgbd" type="{sensor_type}">
         <always_on>true</always_on><update_rate>30</update_rate>
-        <camera><horizontal_fov>1.16</horizontal_fov><image><width>320</width>
-        <height>240</height><format>R8G8B8</format></image>
+        <camera><horizontal_fov>1.16</horizontal_fov><image><width>{width}</width>
+        <height>{height}</height><format>R8G8B8</format></image>
         <clip><near>0.03</near><far>4.0</far></clip></camera>
         <plugin name="pbvs_camera" filename="libgazebo_ros_camera.so">
         <ros><namespace>/pbvs</namespace></ros><camera_name>camera</camera_name>
@@ -114,7 +123,7 @@ def generate(directory):
         <geometry><box><size>.144 .112 .004</size></box></geometry></collision>
       </link></model></world></sdf>"""
     (directory / "target.world").write_text(world)
-    np.savez(directory / "scene.npz", board_xyz=board_xyz, board_quat=camera_rotation.as_quat())
+    np.savez(directory / "scene.npz", q_start=Q_START, board_xyz=board_xyz, board_quat=camera_rotation.as_quat())
 
 
 if __name__ == "__main__":

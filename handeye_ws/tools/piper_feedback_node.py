@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import math
+import os
+import fcntl
 import time
 import rclpy
 from rclpy.node import Node
@@ -9,6 +11,8 @@ from piper_sdk import C_PiperInterface
 class Feedback(Node):
     def __init__(self):
         super().__init__("piper_handeye_feedback")
+        self.lock_fd = os.open('/tmp/piper-pbvs-owner.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.arm=C_PiperInterface(can_name="can0")
         self.arm.ConnectPort(piper_init=False)
         self.pub=self.create_publisher(JointState,"/handeye/joint_states",10)
@@ -42,6 +46,7 @@ def main():
         pass
     finally:
         node.arm.DisconnectPort()
+        os.close(node.lock_fd)
         node.destroy_node()
         rclpy.try_shutdown()
 

@@ -1,7 +1,7 @@
 """Drive a reproducible Gazebo test and record independently observed target truth."""
 import argparse
 import csv
-import math
+import os
 from pathlib import Path
 import time
 
@@ -11,6 +11,20 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from scipy.spatial.transform import Rotation
+
+
+def acceptance(t, speed):
+    if t < 2:
+        return "warmup", np.zeros(3), 0.
+    if t < 122:
+        i = int((t - 2) // 4)
+        axis = i // 10
+        angle = (1 if i % 2 == 0 else -1) * 7.5
+        offset = np.array([-.01, .015 * np.sin(2*i), .01 * np.cos(i)])
+        return f"step{i:02d}", offset, Rotation.from_euler("xyz"[axis], angle, degrees=True)
+    # Repeat the original dynamic test with a one-second occlusion.
+    t -= 122
+    return pattern(t if t < 18 else t + 1.5, speed)
 
 
 def pattern(t, speed):
@@ -60,7 +74,9 @@ class Scenario(Node):
         p = request.state.pose.position
         p.x, p.y, p.z = (self.center + offset).tolist()
         q = request.state.pose.orientation
-        q.x, q.y, q.z, q.w = (Rotation.from_rotvec([0, 0, yaw]) * self.orientation).as_quat().tolist()
+        orientation = (self.orientation * yaw if isinstance(yaw, Rotation)
+                       else Rotation.from_rotvec([0, 0, yaw]) * self.orientation)
+        q.x, q.y, q.z, q.w = orientation.as_quat().tolist()
         self.phase = phase
         self.pending = self.client.call_async(request)
 
@@ -76,7 +92,8 @@ def main():
     try:
         if not node.client.wait_for_service(timeout_sec=10):
             raise RuntimeError("Gazebo world state service unavailable")
-        wall_deadline = time.monotonic() + 85
+        suite = os.getenv("PBVS_ACCEPT") == "1"
+        wall_deadline = time.monotonic() + (360 if suite else 85)
         while node.get_clock().now().nanoseconds == 0 and time.monotonic() < wall_deadline:
             rclpy.spin_once(node, timeout_sec=.1)
         start = node.get_clock().now().nanoseconds / 1e9
@@ -90,11 +107,11 @@ def main():
         while rclpy.ok() and time.monotonic() < wall_deadline:
             rclpy.spin_once(node, timeout_sec=.015)
             t = node.get_clock().now().nanoseconds / 1e9 - start
-            if t >= 24.:
+            if t >= (144.5 if suite else 24.):
                 print(f"Scenario completed with {args.speed:.3f} m/s peak target speed")
                 return
             if t - last >= .04:
-                phase, offset, yaw = pattern(t, args.speed)
+                phase, offset, yaw = (acceptance if suite else pattern)(t, args.speed)
                 node.move(offset, yaw, phase)
                 last = t
         raise RuntimeError("Gazebo scenario exceeded wall timeout")

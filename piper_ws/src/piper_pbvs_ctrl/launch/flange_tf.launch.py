@@ -14,13 +14,13 @@ def generate_launch_description():
         robot_desc = f.read()
 
     return LaunchDescription([
-        # Publish full URDF TF tree (base_link -> ... -> link6) from live /joint_states_single
+        # Publish full URDF TF tree (base_link -> ... -> link6) from live /pbvs/measured/joints
         Node(
             package='robot_state_publisher',
             executable='robot_state_publisher',
             name='piper_state_publisher',
             parameters=[{'robot_description': robot_desc}],
-            remappings=[('joint_states', 'joint_states_single')],
+            remappings=[('joint_states', '/pbvs/measured/joints')],
             output='screen',
         ),
         # Alias link6 -> flange so handeye_calibrate.py can lookup base_link -> flange

@@ -7,6 +7,10 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
+    raise RuntimeError("Legacy hardware launch retired. See docs/hardware_guide.md")
+
+
+def archived_description():
     cfg = os.path.join(
         get_package_share_directory('piper_pbvs_ctrl'),
         'config',

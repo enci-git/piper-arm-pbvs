@@ -51,8 +51,8 @@ class PiperPBVSNode(Node):
         super().__init__('piper_pbvs_node')
 
         # Topics & frames
-        self.declare_parameter('joint_state_topic', 'joint_states_single')
-        self.declare_parameter('joint_cmd_topic', 'joint_ctrl_single')
+        self.declare_parameter('joint_state_topic', '/pbvs/plant/measured')
+        self.declare_parameter('joint_cmd_topic', '/pbvs/plant/reference')
         self.declare_parameter('hole_pose_topic', '/hole_pose_in_camera')
         self.declare_parameter('base_frame', 'base_link')
         self.declare_parameter('flange_source_frame', 'link6')
@@ -79,7 +79,7 @@ class PiperPBVSNode(Node):
         self.declare_parameter('kp_rot_near', 1.7)
         self.declare_parameter('max_lin_vel', 0.25)
         self.declare_parameter('max_ang_vel', 1.0)
-        self.declare_parameter('enable_control', True)
+        self.declare_parameter('enable_control', False)
 
         # Load hand-eye calibration
         calib_file = str(self.get_parameter('handeye_calibration_file').value)
@@ -157,6 +157,8 @@ class PiperPBVSNode(Node):
             self._on_hole_pose,
             10,
         )
+        if self.get_parameter('joint_cmd_topic').value != '/pbvs/plant/reference' or self.resolve_topic_name('/pbvs/plant/reference') != '/pbvs/plant/reference':
+            raise ValueError('Legacy output restricted to isolated numerical plant')
         self._joint_pub = self.create_publisher(
             JointState,
             str(self.get_parameter('joint_cmd_topic').value),

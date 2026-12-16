@@ -21,7 +21,7 @@ def generate_launch_description():
             package='piper_pbvs_ctrl',
             executable='pbvs_node',
             name='piper_pbvs_node',
-            parameters=[cfg],
+            parameters=[cfg, {'enable_control': True}],
             output='screen',
         ),
     ])

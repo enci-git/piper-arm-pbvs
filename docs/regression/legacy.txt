@@ -1,0 +1,19 @@
+test_auto_paths (__main__.MotionTests) ... ok
+test_direction_and_stop (__main__.MotionTests) ... ok
+test_limits_and_home (__main__.MotionTests) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.012s
+
+OK
+test_control_expires_without_vision (__main__.ServoTests) ... ok
+test_degenerate_ippe (__main__.ServoTests) ... ok
+test_irregular_constant_velocity (__main__.ServoTests) ... ok
+test_panel_noise_and_slow_restart (__main__.ServoTests) ... ok
+test_periodic_fit_and_rejection (__main__.ServoTests) ... ok
+test_tcp_jacobian (__main__.ServoTests) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.037s
+
+OK

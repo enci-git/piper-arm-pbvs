@@ -1,0 +1,43 @@
+RUN=/home/fec/piper-vision-servo/piper_ws/runtime/auto.9Av5QjaA
+Scenario completed with 0.100 m/s peak target speed
+initial: 45/46 visual poses
+  Commands: 77, 49.93 wall Hz, 50.00 sim Hz
+  PnP position error mm: median 1.36, p95 1.86, max 2.11
+  PnP angle error deg: median 0.35, p95 0.98, max 1.20
+  Controlled frame position error mm: median 1.02, p95 2.21, max 2.48
+  Controlled frame angle error deg: median 0.09, p95 0.16, max 0.19
+static_offset: 165/165 visual poses
+  Commands: 275, 49.94 wall Hz, 50.00 sim Hz
+  PnP position error mm: median 1.27, p95 1.83, max 2.36
+  PnP angle error deg: median 0.45, p95 0.85, max 1.24
+  Controlled frame position error mm: median 2.26, p95 13.55, max 15.69
+  Controlled frame angle error deg: median 0.29, p95 4.46, max 5.13
+  Last 1 sim second medians: 1.14 mm, 0.13 deg
+  First 0.5 s within 5 mm / 5 deg: 1.31 sim s
+moving: 299/300 visual poses
+  All control ticks position mm: median 1.25, p95 4.39, max 16.28
+  Mean: 1.91 mm, below 5 mm: 95.60% of 500 ticks
+  Commands: 500, 49.93 wall Hz, 50.00 sim Hz
+  PnP position error mm: median 1.48, p95 4.77, max 6.02
+  PnP angle error deg: median 0.40, p95 1.12, max 1.56
+  Controlled frame position error mm: median 1.35, p95 4.57, max 15.84
+  Controlled frame angle error deg: median 0.08, p95 0.22, max 0.50
+  Below 5 mm on matched visual frames: 96.32%
+  Controlled frame Y excursion: 85.9 mm, target-induced reference excursion: 80.0 mm, zero-lag correlation: 0.99
+hidden: 0/74 visual poses
+  Controlled frame max displacement during last hidden sim second: 0.00 mm
+reappeared: 136/137 visual poses
+  Commands: 223, 50.02 wall Hz, 50.00 sim Hz
+  PnP position error mm: median 1.33, p95 1.81, max 2.20
+  PnP angle error deg: median 0.46, p95 1.00, max 1.23
+  Controlled frame position error mm: median 1.23, p95 6.05, max 12.35
+  Controlled frame angle error deg: median 0.16, p95 0.28, max 0.30
+  Last 1 sim second medians: 1.27 mm, 0.15 deg
+  First 0.5 s within 5 mm / 5 deg: 0.28 sim s
+  First pose: 0.04 wall s
+  Motion resumed: 0.08 wall s
+mean rms median p95 max pct_lt5 [ 1.913  2.871  1.254  4.394 16.282 95.6  ]
+cmd 1 500 err [ 1.913  2.871  1.254  4.394 16.282 95.6  ] age median/max 0.038000000000000256 0.06400000000000006 over 150ms 0
+max TCP err row [15.942      16.28161856  1.          0.038     ]
+frame interval >150ms 0 max interval 0.036000000000001364
+STOP_OK sid=39059

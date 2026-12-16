@@ -16,13 +16,15 @@ setup(
         (os.path.join('share', package_name, 'scripts'), glob('scripts/*.py')),
     ],
     install_requires=['setuptools', 'numpy', 'scipy', 'PyYAML'],
-    zip_safe=True,
+    tests_require=['pytest'],
+    zip_safe=False,
     maintainer='cc',
     maintainer_email='cc@example.com',
     description='PBVS pin-in-hole alignment controller for AgileX PiPER',
     license='MIT',
     entry_points={
         'console_scripts': [
+            'pbvs_runtime = piper_pbvs_ctrl.runtime:main',
             'pbvs_node = piper_pbvs_ctrl.pbvs_node:main',
             'sim_plant_node = piper_pbvs_ctrl.sim_plant_node:main',
             'aruco_target_node = piper_pbvs_ctrl.aruco_target_node:main',

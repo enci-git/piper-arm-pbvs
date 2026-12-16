@@ -17,7 +17,28 @@ class Detector:
     def __init__(self, weights, threshold):
         self.threshold = threshold
         self.infer = None
-        if weights.endswith(".onnx") and os.environ.get("PBVS_BACKEND") == "openvino":
+        backend = os.environ.get("PBVS_BACKEND", "cpu")
+        if backend == "cuda" and not weights.endswith(".onnx"):
+            raise ValueError("CUDA requires the exported ONNX pose model")
+        if backend == "opencl":
+            if not weights.endswith(".onnx"):
+                raise ValueError("OpenCL requires the exported ONNX pose model")
+            cv2.ocl.setUseOpenCL(True)
+            device = cv2.ocl.Device_getDefault()
+            if not cv2.ocl.useOpenCL() or not device.type() & cv2.ocl.Device_TYPE_GPU:
+                raise RuntimeError("OpenCL GPU unavailable. Check the driver and sim_env.sh")
+            net = cv2.dnn.readNetFromONNX(weights)
+            net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+            net.setPreferableTarget(cv2.dnn.DNN_TARGET_OPENCL)
+            # Same fixed input as the project's export_model.py.
+            self.height = self.width = 192
+
+            def forward(image):
+                net.setInput(image)
+                return net.forward()
+
+            self.infer = forward
+        elif weights.endswith(".onnx") and backend == "openvino":
             import openvino as ov
             compiled = ov.Core().compile_model(weights, "CPU", {
                 "INFERENCE_NUM_THREADS": 2, "PERFORMANCE_HINT": "LATENCY",
@@ -31,8 +52,14 @@ class Detector:
             options.intra_op_num_threads = 2
             options.inter_op_num_threads = 1
             options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-            session = ort.InferenceSession(weights, sess_options=options,
-                                           providers=["CPUExecutionProvider"])
+            provider = "CUDAExecutionProvider" if backend == "cuda" else "CPUExecutionProvider"
+            if provider not in ort.get_available_providers():
+                raise RuntimeError(f"{provider} unavailable. Check PBVS_BACKEND and source sim_env.sh")
+            session = ort.InferenceSession(weights, sess_options=options, providers=[provider])
+            if session.get_providers()[0] != provider:
+                raise RuntimeError(f"Failed to initialize {provider}. Check runtime libraries")
+            session.disable_fallback()
+            print("ONNX Runtime:", session.get_providers(), flush=True)
             input_data = session.get_inputs()[0]
             self.height, self.width = input_data.shape[-2:]
             self.infer = lambda image: session.run(None, {input_data.name: image})[0]
@@ -41,6 +68,11 @@ class Detector:
             self.model = YOLO(weights, task="pose")
         if self.infer is not None:
             self.infer(np.zeros((1, 3, self.height, self.width), np.float32))
+
+        if backend == "opencl":
+            if "OCL" not in net.dump():
+                raise RuntimeError("OpenCV DNN fell back to CPU")
+            print("OpenCV DNN OpenCL:", device.name(), flush=True)
 
     def predict(self, image):
         if self.infer is None:

@@ -20,6 +20,9 @@ class PiperRosNode(Node):
     """ROS2 node for the robotic arm"""
 
     def __init__(self) -> None:
+        raise RuntimeError("Legacy Piper CAN entry disabled. See docs/hardware_guide.md")
+
+    def _archived_init(self) -> None:
         super().__init__('piper_ctrl_single_node')
         # ROS parameters
         self.declare_parameter('can_port', 'can0')
