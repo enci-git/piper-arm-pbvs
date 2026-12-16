@@ -25,7 +25,9 @@ GazeboBackend → JointTrajectory                   └→ 私有进程管道
 
 以 piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl 为包根。robot_interface.py 定义 Reference 及 submit/stop；gazebo_backend/backend.py 仅在提交时加载轨迹消息。shadow.py 负责非驱动计算和只写记录。state_monitor.py 将反馈配对、检查时间并在图像采集时刻插值。vision/observation.py 将同一帧的质量和位姿共同验收。runtime.py 组织只读、影子和控制。safety/permit.py、supervisor.py 分别负责许可和逐周期约束。hardware_backend/owner.py、driver.py 负责独立监督进程和唯一 SDK 实例。
 
-Gazebo 与实机规划共用 tracking.py，分别使用仿真和实机的外参、时间基准和执行限幅。实机配置显式选择 alignment，旧模式保留用于数值对照。详见[迁移记录](alignment.md)。
+Gazebo 与实机规划共用 tracking.py，仿真和实机 alignment 都由同一份手眼标定换算彩色光学系，时间基准和执行限幅各自独立。Gazebo 中的 D435 外壳和支架居中安装，传感器使用独立的标定光心。
+
+面板根据悬停目标的逆解限制虚拟板运动。只有 panel 和 probe 使用 PanelFilter 从相机观测估计角速度并补偿滞后。目标指令和 Gazebo 真值不进入伺服计算。实机配置显式选择 alignment，旧模式保留用于数值对照。详见[迁移记录](alignment.md)。
 
 ## 数据契约
 

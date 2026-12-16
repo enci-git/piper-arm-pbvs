@@ -31,12 +31,20 @@ def panel(f):
     d=read(f)
     times=a([r for r in d if r['frame']=='1'],'wall').ravel()
     print('image widget updates fps', (len(times)-1)/np.ptp(times),'gaps ms median p95 max',np.percentile(np.diff(times)*1000,[50,95,100]))
-    for p in ['stop','sweep','home','circle','stop2']:
+    for p in ['stop','sweep','home','circle','rotate','mixed','manual_z','stop2']:
         r=[x for x in d if x['phase']==p]
         if not r:continue
         z=a(r,'sim live err_mm tx ty tz x y z')
         if p.startswith('stop'):z=z[z[:,0]>z[-1,0]-3]
         print(p,len(z),'live',z[:,1].mean(),'err',summary(z[:,2]),'target and TCP span mm',np.round(np.ptp(z[:,3:],axis=0)*1000,3))
+        if p in ('rotate','mixed','manual_z'):
+            angles=a(r,'angle_deg turn_deg tool_deg')
+            print('angle error deg mean/p95/max',summary(angles[:,0])[[0,3,4]],
+                  'peak board/tool deg',angles[:,1:].max(0))
+            required = {'rotate': 50, 'mixed': 20, 'manual_z': 85}[p]
+            if (min(angles[:,1:].max(0)) < required or z[:,1].mean()<.98
+                    or np.percentile(angles[:,0],95)>5):
+                raise ValueError('Insufficient rotation tracking: '+p)
         if p in ('sweep','circle'):
             print('distance corr',np.corrcoef((z[:,3:6]-z[:,3:6].mean(0)).ravel(),(z[:,6:9]-z[:,6:9].mean(0)).ravel())[0,1])
 if __name__=='__main__':

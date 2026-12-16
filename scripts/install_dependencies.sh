@@ -9,5 +9,5 @@ if [ "$mode" != sim ]; then
  sudo apt-get install -y ros-humble-realsense2-camera ros-humble-realsense2-description ros-humble-diagnostic-updater ros-humble-aruco-opencv
 fi
 if [ "$mode" != real ]; then
- sudo apt-get install -y gazebo ros-humble-gazebo-ros-pkgs ros-humble-gazebo-ros2-control ros-humble-ros2-controllers
+ sudo apt-get install -y python3-pyqt5 python3-yaml x11-utils iproute2 g++ pkg-config libfcl-dev libassimp-dev gazebo ros-humble-gazebo-ros-pkgs ros-humble-gazebo-ros2-control ros-humble-ros2-controllers
 fi

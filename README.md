@@ -14,7 +14,9 @@ cd /home/fec/piper-vision-servo
 ./scripts/simulation.sh panel
 ```
 
-按方向键移动，空格停止目标，关闭面板退出本次仿真。仿真要求可用桌面；默认 NVIDIA 渲染和 CUDA。CPU 路线、自动实验与图像查看见[仿真手册](TUTORIAL.md#gazebo)。新机先读[安装说明](TUTORIAL.md#setup)。
+方向键平移，Q/E 调深度，W/S、A/D、Z/X 分别绕 X、Y、Z 轴旋转。按 R 回中，空格停止目标。可选水平往返、圆形、旋转和复合轨迹。面板会检查悬停位姿是否可达，显示 TCP 位置和姿态误差。关闭面板退出本次仿真。
+
+仿真要求可用桌面；默认 NVIDIA 渲染和 CUDA。CPU 路线、自动实验与图像查看见[仿真手册](TUTORIAL.md#gazebo)。新机先读[安装说明](TUTORIAL.md#setup)。
 
 | 模式 | 入口 | 输出边界 |
 |---|---|---|
@@ -29,4 +31,4 @@ cd /home/fec/piper-vision-servo
 
 - [系统架构](docs/architecture.md) · [参数表](docs/parameter_tuning.md) · [故障排查](docs/troubleshooting.md)
 - [安全与复位](docs/safety.md) · [坐标系和工具](docs/calibration.md) · [第三方来源](THIRD_PARTY.md)
-- [实验摘要](docs/WORKLOG_PBVS_REAL.md) · [Gazebo 逐次结果](docs/regression/accept-20261215.txt)
+- [实验摘要](docs/WORKLOG_PBVS_REAL.md) · [居中相机验收](docs/regression/accept-20261216.txt) · [六自由度面板结果](docs/regression/probe-20261216.txt)

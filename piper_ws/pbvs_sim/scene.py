@@ -18,7 +18,6 @@ Q_START = STARTS[os.environ.get("PBVS_START", "tracking")]
 POINTS = np.array([[-.057, -.040, 0], [.057, -.040, 0],
                    [.057, .040, 0], [-.057, .040, 0]])
 COLORS = np.array([[245, 44, 42], [60, 227, 66], [58, 106, 255], [247, 214, 32]])
-CAMERA_ROTATION = Rotation.from_matrix([[0, 0, 1], [-1, 0, 0], [0, -1, 0]])
 OPTICAL_ROTATION = Rotation.from_euler("xyz", [-np.pi / 2, 0, -np.pi / 2])
 DISTANCE = .29
 TCP_OFFSET = np.array([0., 0., .1358])
@@ -48,40 +47,57 @@ def visual(name, position, size, color):
       <emissive>{numbers(color * .7)} 1</emissive></material></visual>"""
 
 
+def add_camera_housing(root, mesh):
+    # Nominal mechanical layout in link6, independent of the measured RGB ray.
+    # DAE origin is the front face. Local mesh X spans the gripper opening (Y).
+    wrist = root.find("link[@name='link6']")
+    wrist.append(ET.fromstring(f"""<visual name="d435_official_mesh">
+      <origin xyz="-0.059 0 0.067" rpy="0 0 1.570796326795"/>
+      <geometry><mesh filename="{mesh}"/></geometry></visual>"""))
+    # Photo-based L bracket and fasteners, in mm. Visual only.
+    def part(name, xyz, geometry, color=".09 .10 .12"):
+        position = numbers(np.array(xyz) / 1000)
+        wrist.append(ET.fromstring(f"""<visual name="{name}">
+          <origin xyz="{position}"/><geometry>{geometry}</geometry>
+          <material name="{name}_finish"><color rgba="{color} 1"/></material>
+          </visual>"""))
+
+    part("d435_backplate", [-59, 0, 40], '<box size=".026 .086 .004"/>')
+    part("d435_arm", [-36, 0, 40], '<box size=".020 .026 .004"/>')
+    part("d435_shelf", [-44.5, 0, 51], '<box size=".004 .026 .026"/>')
+    for side in (-1, 1):
+        part(f"d435_bolt_{side}", [-59, side * 32, 37],
+             '<cylinder radius=".003" length=".002"/>', ".65 .67 .70")
+
+
+def robot_xacro():
+    share = Path(get_package_share_directory("piper_description"))
+    return share / "urdf/piper_description_gazebo.xacro"
+
+
 def generate(directory):
     sensor_type = "camera" if os.getenv("PBVS_PANEL") == "1" else "depth"
     width, height = {"320": (320, 240), "640": (640, 480)}[os.getenv("PBVS_WIDTH", "640")]
-    share = Path(get_package_share_directory("piper_description"))
-    root = ET.fromstring(xacro.process_file(str(share / "urdf/piper_description_gazebo.xacro")).toxml())
+    root = ET.fromstring(xacro.process_file(str(robot_xacro())).toxml())
     origin, orientation = pose_chain(root, Q_START)
-    # Gripper fingers extend along link6 +Z. Mount above their centreline.
-    # Preserve the physical camera mount across start configurations.
-    _, mount_reference = pose_chain(root, LEGACY_START)
-    forward = mount_reference.apply([0., 0., 1.])
-    up = np.array([0., 0., 1.])
-    up -= forward * np.dot(up, forward)
-    up /= np.linalg.norm(up)
-    up_local = mount_reference.inv().apply(up)
-    mount_local = .095 * up_local + np.array([0., 0., .050])
-    # Camera body X forward, Y left, Z up.
-    camera_x = np.array([0., 0., 1.])
-    camera_y = np.cross(up_local, camera_x)
-    mount_rotation = Rotation.from_matrix(np.column_stack((camera_x, camera_y, up_local)))
-    camera_rotation = orientation * mount_rotation * OPTICAL_ROTATION
-    offset_base = orientation.apply(mount_local)
+    from piper_pbvs_ctrl.runtime import alignment_camera
+
+    # The loader already returns link6 <- colour optical. Gazebo looks along +X.
+    calib = Path(__file__).resolve().parents[2] / "handeye_ws/calibrations/piper_d435_eih.calib"
+    optical = alignment_camera(calib)
+    mount_local = optical[:3, 3]
+    relative = Rotation.from_matrix(optical[:3, :3])
+    mount_rotation = relative * OPTICAL_ROTATION.inv()
+    camera_rotation = orientation * relative
     mount_xyz = numbers(mount_local)
     mount_rpy = numbers(mount_rotation.as_euler("xyz"))
     optical_rpy = numbers(OPTICAL_ROTATION.as_euler("xyz"))
     mesh = (directory / "assets/realsense2_description/meshes/d435.dae").resolve().as_uri()
+    add_camera_housing(root, mesh)
     for xml in [
         '<link name="piper_tcp"/>',
         f'<joint name="piper_tcp_fixed" type="fixed"><parent link="link6"/><child link="piper_tcp"/><origin xyz="{numbers(TCP_OFFSET)}" rpy="0 0 0"/></joint>', 
-        f"""<link name="pbvs_camera_link">
-        <visual name="d435_official_mesh">
-          <origin xyz="0.0043 -0.0175 0" rpy="1.5707963267948966 0 1.5707963267948966"/>
-          <geometry><mesh filename="{mesh}"/></geometry>
-        </visual>
-        </link>""",
+        '<link name="pbvs_camera_link"/>',
         '<link name="pbvs_camera_optical_frame"/>',
         f"""<joint name="pbvs_camera_mount" type="fixed"><parent link="link6"/>
         <child link="pbvs_camera_link"/><origin xyz="{mount_xyz}" rpy="{mount_rpy}"/></joint>""",

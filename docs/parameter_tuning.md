@@ -36,6 +36,8 @@
 | G PBVS_TRANSPORT | shm 或 default | 新自动入口首选 panel_transport.xml 的 SHM 和本地 UDP。default 取消该配置。面板始终使用该配置。比较同钟速全采样帧龄 |
 | G PBVS_FINE_CLOCK、PBVS_START、PBVS_WIDTH | 固定 1、alignment、640 | 对应 fine_clock.yaml 的 100 Hz、初始关节组、640×480。10 Hz 旧实验另列 |
 | G PBVS_LEAD | s，入口 0.022，原 CLI 0.068，可接受 0–0.12 | 叠加实际帧龄。先稳定传输，再看滞后和反向超调；不可用额外提前量补偿长时间断帧 |
+| S/target_panel.py LIMIT、ANGLES | ±[220, 105, 150] mm、±[12, 22, 90]° | 输入上限。逆解额外保留 0.08 rad 关节余量，要求第五轴绝对角度至少 0.16 rad，目标与 TCP 高度至少 120 mm |
+| S/pbvs.py predict_rotation | 窗口 0.38 s，倾斜预测 0.15 s，盘面预测 0.32 s | 面板模式按观测噪声降低补偿，单分量最多修正 9°。检查停止抖动、反向超调和姿态误差 |
 | S/pbvs.py PanelFilter | s、m、°；0.28/0.65 窗口，0.0025/1.5 解锁 | 近 3 帧中位中心和历史锚点，静止时前馈清零，移动用 0.17 s 窗口。用停止峰峰值和 5 mm/s 慢速起步验证 |
 | tracking.py fit_motion、observe | 0.38 s、姿态时间常数 0.15/0.6 s | 普通轨迹优先使用周期拟合。检查突然反向、慢移重启和误差尾部。属于源码常量，不是 ROS 参数 |
 | O / H settings.hz | Hz，O 为 50 | 参考周期为倒数，和心跳、图像帧龄一起检查。控制频率不代表相机频率 |

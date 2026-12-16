@@ -1,5 +1,4 @@
-"""Offline regression tests. Run with the simulation venv after scene generation."""
-from pathlib import Path
+"""Offline regression tests. Run with the simulation venv after sourcing ROS and runtime/install."""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -10,7 +9,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from pbvs import JOINTS, PanelFilter, Servo, estimate_pose, fit_motion, periodic_motion
-from scene import POINTS, STARTS, TCP_OFFSET, pose_chain
+from scene import POINTS, STARTS, TCP_OFFSET, pose_chain, robot_xacro
 
 
 class ServoTests(unittest.TestCase):
@@ -31,6 +30,25 @@ class ServoTests(unittest.TestCase):
             pos, vel, _, _ = filt.estimate(history, Rotation.identity())
         self.assertIsNone(filt.anchor)
         self.assertAlmostEqual(vel[1], .005)
+
+    def test_panel_turn_prediction_and_loss(self):
+        filt = PanelFilter()
+        for i in range(12):
+            t = i / 30
+            raw = Rotation.from_euler('z', 10*t + (4 if i == 4 else 0), degrees=True)
+            predicted = filt.predict_rotation(t, raw, Rotation.identity())
+        self.assertAlmostEqual(predicted.as_rotvec()[2], np.deg2rad(10*(t+.32)))
+        held = filt.predict_rotation(t+.3, raw, Rotation.identity())
+        self.assertAlmostEqual(held.magnitude(), 0.)
+
+    def test_panel_anchor_ignores_apparent_tilt(self):
+        filt = PanelFilter()
+        identity = Rotation.identity()
+        filt.anchor = np.zeros(3), identity
+        for i in range(12):
+            raw = Rotation.from_euler('x', .2*i, degrees=True)
+            result = filt.predict_rotation(i/30, raw, identity)
+            self.assertAlmostEqual(result.magnitude(), 0.)
 
     def test_irregular_constant_velocity(self):
         v = np.array([.06, -.04, .02])
@@ -80,7 +98,8 @@ class ServoTests(unittest.TestCase):
         self.assertLess(residual, 1e-4)
 
     def test_tcp_jacobian(self):
-        root = ET.parse(Path(__file__).with_name("piper_camera.urdf")).getroot()
+        # All six joint origins and axes are literal XML in the installed xacro.
+        root = ET.parse(robot_xacro()).getroot()
         chain = []
         for name in JOINTS:
             joint = root.find(f"joint[@name='{name}']")

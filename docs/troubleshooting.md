@@ -6,6 +6,8 @@
 |---|---|---|
 | ros2 找不到 pbvs_runtime | ros2 pkg prefix piper_pbvs_ctrl，检查是否加载 runtime/install | 新终端重新构建并加载指定前缀 |
 | 仿真启动前退出 | xdpyinfo、端口 11375、域 74 节点、旧 Gazebo 和锁 | 由所属会话正常关闭，不按名称批量杀进程 |
+| 面板显示已到边界 | 组合倾角和位置可能先触及关节或高度限制 | 松开按键，反向移动或按 R 回中。先从中心逐轴测试 |
+| 仿真提示 expected original piper_d435_eih.calib | 比较仓库与 RUN 内 handeye_ws/calibrations 的标定文件哈希 | 核对版本和换行，保留原始标定，不跳过校验 |
 | 没有相机画面 | rqt_image_view 的域、传输配置、/pbvs/camera/image_raw | 检查 RUN 下 sim.log，区分仿真腕部相机和 D435 |
 | CUDA provider unavailable | nvidia-smi、.venv 和 runtime/ort-gpu、servo.log | 先切 CPU 对照；不要混装两个 ORT 到同一环境 |
 | 动态误差长尾 | results/metrics.txt 的过期采样、图像间隔、sim Hz、TF 等待 | 固定轨迹、时钟、增益和提前量，比较 shm/default |

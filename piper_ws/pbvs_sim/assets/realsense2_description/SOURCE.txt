@@ -1,5 +1,6 @@
 D435 mesh from RealSense official realsense-ros repository (ros2-master):
 https://github.com/realsenseai/realsense-ros/tree/ros2-master/realsense2_description
-Visual origin follows _d435.urdf.xacro.
-Mount translation is provisional relative to PiPER link6.
-Gazebo sensor remains a generic depth-camera approximation.
+The mesh front face is centred on link6 Y=0. The bracket is a visual
+approximation based on installation photos, independent of the optical pose.
+The generic Gazebo RGB-D sensor uses the calibrated colour optical frame
+from handeye_ws/calibrations/piper_d435_eih.calib via alignment_camera.

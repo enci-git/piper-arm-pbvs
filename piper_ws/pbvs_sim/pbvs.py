@@ -120,6 +120,37 @@ class PanelFilter:
 
     def __init__(self):
         self.anchor = None
+        self.turns = deque(maxlen=24)
+
+    def predict_rotation(self, sec, raw, filtered):
+        """Fit local angular motion from camera observations only, in panel mode."""
+        if self.turns and not 0 < sec - self.turns[-1][0] < .15:
+            self.turns.clear()
+        self.turns.append((sec, raw))
+        while sec - self.turns[0][0] > .38:
+            self.turns.popleft()
+        if len(self.turns) < 7 or sec - self.turns[0][0] < .23:
+            return filtered
+        t = np.array([stamp - sec for stamp, _ in self.turns])
+        rv = (filtered.inv() * Rotation.concatenate([r for _, r in self.turns])).as_rotvec()
+        # Reject isolated PnP outliers before extrapolating. Tilt changes the
+        # hover point too, so give it a shorter lead than in-plane turns.
+        dt = t - t.mean()
+        half = len(t) // 2
+        rate = np.median((rv[half:] - rv[:-half]) / (t[half:] - t[:-half])[:, None], axis=0)
+        residual = rv - dt[:, None] * rate
+        center = np.median(residual, axis=0)
+        noise = np.median(abs(residual - center), axis=0)
+        # A stationary board can show sub-degree PnP tilt jitter. Require
+        # coherent motion across the window before moving the hover offset.
+        evidence = abs(rate) * np.ptp(t) - 3*noise
+        confidence = np.clip((evidence - np.deg2rad([.55, .55, .15])) /
+                             np.deg2rad([.65, .65, .35]), 0., 1.)
+        if self.anchor is not None:
+            confidence[:2] = 0.
+        prediction = center + (np.array([.15, .15, .32]) - t.mean()) * rate
+        correction = confidence * np.clip(prediction, -np.deg2rad(9), np.deg2rad(9))
+        return filtered * Rotation.from_rotvec(correction)
 
     def estimate(self, history, rotation):
         sec = history[-1][0]
@@ -296,6 +327,7 @@ class Servo(Node):
         self.motion = self.target = self.previous = None
         if self.panel_filter is not None:
             self.panel_filter.anchor = None
+            self.panel_filter.turns.clear()
         self.valid_streak = 0
 
     def cycle(self):
@@ -370,7 +402,8 @@ class Servo(Node):
         goal_r = observe(self.history, self.target, sec, raw_p, raw_r)
         self.target = sec, goal_r
         if self.panel_filter is not None:
-            goal_p, target_velocity, acceleration, goal_r = self.panel_filter.estimate(self.history, goal_r)
+            goal_p, target_velocity, acceleration, anchor_r = self.panel_filter.estimate(self.history, goal_r)
+            goal_r = self.panel_filter.predict_rotation(sec, raw_r, anchor_r)
         else:
             goal_p, target_velocity, acceleration = fit_motion(self.history)
         self.valid_streak += 1

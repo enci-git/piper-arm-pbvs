@@ -127,7 +127,19 @@ cd /home/fec/piper-vision-servo
 ./scripts/simulation.sh panel
 ```
 
-面板滑块 5–100 mm/s，默认 35。方向键移动，Q/E 调深度，R 回中，空格停止虚拟目标。点击“打开三维视图”启动 gzclient。关闭面板或在启动终端按 Ctrl+C 后等待 STOP_OK。该入口仅结束本次子进程，超时保留会话号供检查，不做全局杀进程。空格只停目标。需要单独查看腕部图像时另开终端。
+平移速度 5–100 mm/s，默认 35。角速度滑块 1–20 °/s，默认 10，限制的是旋转角参数的变化率。可同时按平移键和旋转键，松开后目标保持当前位置和姿态。
+
+| 操作 | 范围与行为 |
+|---|---|
+| 左右、上下、Q/E | 相对初始相机画面横向 ±220 mm、竖向 ±105 mm、深度 ±150 mm，Q 拉近，E 推远 |
+| W/S、A/D、Z/X | 分别减小或增大 X、Y、Z 角，限制为 ±12°、±22°、±90°。相对初始盘面，采用 Rz Ry Rx 顺序，单独调 Z 时绕盘面法线旋转 |
+| 水平往返、圆形 | 横向往返、半径 65 mm 圆周 |
+| 旋转、复合 | 盘面往复 ±60°、三轴平移叠加三轴旋转 |
+| R、空格 | R 将位置和姿态一起回中，空格停止虚拟目标 |
+
+这些数值是输入上限。默认初姿从中心单轴试算，X 倾斜约 −10.7° 至 +8.6°，Y 倾斜约 ±20°。面板根据 290 mm 悬停目标逐步求逆解，对关节限位保留 0.08 rad 余量，避开腕部第五轴零位附近，目标中心和 TCP 高度须至少 120 mm。组合姿态可能提前触发“已到边界”，可反向移动或回中。此检查不保证全程无碰撞或始终可见。失去视觉时自动停住目标，仍可尝试 R 回中。面板模式仅使用视觉观测估计角速度，真值用于显示与评分。绿色区域对应位置误差小于 5 mm。
+
+点击“打开三维视图”启动 gzclient。关闭面板或在启动终端按 Ctrl+C 后等待 STOP_OK。该入口仅结束本次子进程，超时保留会话号供检查，不做全局杀进程。空格只停目标。需要单独查看腕部图像时另开终端。
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -146,7 +158,7 @@ ros2 run rqt_image_view rqt_image_view
 PBVS_TRANSPORT=default ./scripts/simulation.sh auto
 ```
 
-auto 是 0.1 m/s 峰值正弦、遮挡和重现，probe 是离屏面板的静止、35 mm/s 水平、回中、圆形和停止。第三条保留原自动传输对照。每次新目录由 RUN= 输出，进入其 piper_ws/pbvs_sim 查看 sim.log、results/metrics.txt、CSV 与预览。probe 只测 Qt 图像更新，未测屏幕合成。
+auto 是 0.1 m/s 峰值正弦、遮挡和重现，probe 是离屏面板的静止、35 mm/s 水平、回中、圆形、旋转、复合、手动 Z 轴负转 90° 和停止。第三条保留原自动传输对照。每次新目录由 RUN= 输出，进入其 piper_ws/pbvs_sim 查看 sim.log、results/metrics.txt、CSV 与预览。probe 记录 Qt 图像更新及 TCP 位置和姿态误差，未测屏幕合成。
 
 无 GPU 库时用以下 CPU 推理入口，仍需有效桌面，渲染由系统选择。
 
@@ -168,9 +180,16 @@ cd /home/fec/piper-vision-servo
 - 每次连续改变目标板位姿，保持 4 秒，三个板局部轴各 10 次。板相对中心姿态交替 ±7.5°，同轴相邻目标相差 15°，首次及换轴时偏差较小。叠加平移扰动。记录实际初始角度，未穷举全部组合。
 - 用 Gazebo 目标真值和实测关节正解计分。理想 TCP 在板前方 290 mm，属于非接触悬停对准。真值只用于评分。取最后一次误差越界或停发之后持续合格至该步结束的起点，限 3 秒。静态位置和角度严格小于 5 mm、5°。末秒 TCP 三轴极差向量的模小于 5 mm 作为附加抖动筛查。每步指令频率至少 10 Hz。至少 29 次通过。
 - 随后沿世界 Y 轴以 40 mm 振幅、0.1 m/s 峰值正弦运动 10 秒。附加跟随判据为零延时相关系数至少 0.95、指令间隔至多 150 ms。另安排 1 秒遮挡，从隐藏阶段开始到识别和恢复跟踪均限 2 秒。收敛和重捕获使用仿真时间，频率使用墙钟时间。
-- 从伺服日志开始检查六轴位置限位。按控制采样检查非相邻连杆、夹爪、地面和板，包围盒不能确认分离时用 FCL 检查连杆 STL。手指使用全行程包围盒，不判定两指间接触。固定底座与地面、相邻安装面、仅有视觉模型的相机和未建模销钉不在范围内。采样间隔内的碰撞与启动复位阶段未验证。不得外推至实物。
+- 从伺服日志开始检查六轴位置限位。按控制采样检查非相邻连杆、夹爪、地面和板，包围盒不能确认分离时用 FCL 检查连杆 STL。手指使用全行程包围盒，不判定两指间接触。固定底座与地面、相邻安装面、仅有视觉模型的相机和支架和未建模销钉不在范围内。采样间隔内的碰撞与启动复位阶段未验证。不得外推至实物。
 
 ### 本机回归结果
+
+2026-12-16 的两次测试分别验证自动验收和交互面板。两者均使用居中的 D435 外壳和标定光学系。
+
+- [自动验收](docs/regression/accept-20261216.txt)（accept.4fCcw6Wr）通过 30/30。末秒最大误差 3.194 mm、0.646°，最长收敛 2.274 s。动态平均 1.966 mm、最大 13.749 mm，遮挡开始后 1.034 s 恢复指令。此轮在新增面板专用角速度预测前完成。
+- [面板回归](docs/regression/probe-20261216.txt)（probe.qffVfNQc）使用 35 mm/s 和 10 °/s。60° 旋转、复合、手动 −90° 的平均姿态误差依次为 0.705°、1.333°、0.985°。复合位置误差均值 4.002 mm，峰值 7.107 mm，76.523% 的采样小于 5 mm。err 数组依次为均值、均方根、中位数、95 分位、最大值和小于 5 mm 的百分比。该测试未遍历整个工作空间。
+
+#### 历史结果
 
 [2026-12-15 逐次数据](docs/regression/accept-20261215.txt) 来自 accept.nsCCrMB4。首轮 accept.10KtaVCc 使用 tracking 初姿，第 3、5 关节触限后丢失目标，未通过。改用 alignment 初姿后，场景随起始姿态重新生成，目标板中心随之改变。新旧动态误差不可作为单独某个算法改动的对照。
 
@@ -178,11 +197,11 @@ cd /home/fec/piper-vision-servo
 
 ### 结果复算和离线自检
 
-使用实际 RUN 路径。以下示例引用本机保留的 12 月 15 日验收场景。accept.py 针对完整 30 步数据，auto 模式只运行 stats.py 和 ages.py，并把前缀换成 results/auto。重算不需要启动 Gazebo。
+使用实际 RUN 路径。以下示例引用本机保留的 12 月 16 日验收场景。accept.py 针对完整 30 步数据，auto 模式只运行 stats.py 和 ages.py，并把前缀换成 results/auto。重算不需要启动 Gazebo。
 
 ```bash
 root=/home/fec/piper-vision-servo
-run="$root/piper_ws/runtime/accept.nsCCrMB4"
+run="$root/piper_ws/runtime/accept.4fCcw6Wr"
 (
   cd "$run/piper_ws/pbvs_sim" || exit 1
   python3 "$root/tests/regression/accept.py" results/accept
@@ -191,12 +210,13 @@ run="$root/piper_ws/runtime/accept.nsCCrMB4"
 )
 ```
 
-面板逻辑和伺服单元测试在新终端运行。check_servo.py 需要生成过的场景。若开启面板后需要取单帧，在另一个加载域 74 的终端进入同目录执行 `python3 capture.py`，会写入 gazebo-frame.png。
+面板逻辑和伺服单元测试在新终端运行。测试从 runtime 安装目录读取机器人描述，无需预先启动 Gazebo。若开启面板后需要取单帧，在另一个加载域 74 的终端进入同目录执行 `python3 capture.py`，会写入 gazebo-frame.png。
 
 ```bash
 cd /home/fec/piper-vision-servo/piper_ws/pbvs_sim
-source sim_env.sh
-python3 -B check_panel.py
+source /opt/ros/humble/setup.bash
+source ../runtime/install/setup.bash
+python3 -B -m unittest check_panel check_scene
 .venv/bin/python -B check_servo.py
 ```
 
@@ -483,6 +503,6 @@ python3 -m venv --system-site-packages "$work/venv"
 | 一直 WAITING | 查 /pbvs/runtime/status 的 reason、关节时间戳、图像前后是否有两帧反馈、法向与标定摘要 |
 | 候选角度异常 | 停在影子模式，核对关节顺序、固件模型、手眼方向、TCP 和板的负 Z 悬停方向 |
 | 现场配置缺失或锁存 | 不跳过检查，不手工删锁。按 4.6 核对停稳与现场复核流程 |
-| 论文统计 | [逐次结果](docs/regression/accept-20261215.txt) 和 [软件验证](docs/alignment.md)。不要混用仿真、理想闭环和实测数据 |
+| 论文统计 | [逐次结果](docs/regression/accept-20261216.txt) 和 [软件验证](docs/alignment.md)。不要混用仿真、理想闭环和实测数据 |
 
 补充资料见[参数表](docs/parameter_tuning.md)、[故障表](docs/troubleshooting.md)、[架构](docs/architecture.md)和[安全边界](docs/safety.md)。
