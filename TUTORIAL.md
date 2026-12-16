@@ -1,0 +1,508 @@
+# PiPER 视觉伺服操作教程
+
+适用于本机 Ubuntu 22.04、ROS 2 Humble、Python 3.10 和当前四色板运行版。以下每个独立操作默认从项目根目录开始。**不要整页复制执行。第 4 节从只读检查开始，最后的 control 会让机械臂运动。当前没有已验收的现场运动配置。**
+
+| 目的 | 从这里开始 | 是否连接设备 |
+|---|---|---|
+| 新机安装、编译、查看入口 | [1 环境](#setup) | 否 |
+| 算法测试、轻量 ROS、视觉测试 | [2 离线验证](#offline) | 否 |
+| 交互面板、动态跟随、连续 30 次、复算 | [3 Gazebo](#gazebo) | 否 |
+| 相机、四色板、CAN、只读、影子、运动、停止与复位 | [4 实机](#robot) | 按步骤连接 |
+| 拍照、录包、回放、遮挡实验 | [5 数据](#data) | 采集需要相机 |
+| 旧手眼、ArUco、棋盘格、TF、离线求解 | [6 标定](#calib) | 按步骤连接 |
+| 数据集、训练、ONNX 导出 | [7 模型](#model) | 否 |
+| 故障定位、结果位置 | [8 排查](#debug) | 取决于当前模式 |
+
+首次在已有环境体验仿真，只需在图形桌面的新终端运行以下两行。缺少运行版安装目录时先完成第 1 节。
+
+```bash
+cd /home/fec/piper-vision-servo
+./scripts/simulation.sh panel
+```
+
+每个终端只加载一种环境。域 74 给 Gazebo，75 给轻量模型，76 给实机，81 给回放，98 给合成测试。不要将这些域的关节话题互相桥接。旧域 0 的驱动、旧实机 launch 和历史使能命令已退出当前流程。
+
+<a id="setup"></a>
+## 1 环境与构建
+
+使用 Ubuntu 22.04、ROS 2 Humble 和系统 Python 3.10。以下按本机绝对路径书写。若尚无 ROS，先按 [ROS 2 Humble Ubuntu 安装说明](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html) 配置软件源与桌面环境。确认 /opt/ros/humble/setup.bash 存在。
+
+### 新机准备
+
+先检查 scripts/install_dependencies.sh、scripts/setup_python.sh 与 requirements/runtime.txt。以下安装会写入系统和用户环境，只限新机或已批准的环境维护，已有环境可跳过安装。
+
+```bash
+cd /home/fec/piper-vision-servo
+bash scripts/install_dependencies.sh all
+sudo apt-get install g++ pkg-config libfcl-dev libassimp-dev python3-pytest python3-yaml x11-utils util-linux iproute2
+bash scripts/setup_python.sh
+```
+
+安装脚本使用 Ubuntu 与 ROS 软件源，提供 Gazebo Classic、RealSense、cv_bridge、Qt、ROS 工具与 CAN 库。若可选 ArUco 包在镜像源不可用，先按脚本分开核对仿真及相机依赖。Python 脚本创建 pbvs_sim/.venv 并安装 CPU ONNX Runtime，系统用户环境安装 piper_sdk==0.6.2。训练依赖 requirements/training.txt 单独管理。已有 GPU 环境不要重复运行安装脚本。CUDA 推理还依赖 pbvs_sim/runtime/ort-gpu 内的匹配 ONNX Runtime、cuDNN、CUDA 库和主机 NVIDIA 驱动；这些忽略文件在本机快照中，普通 Git 克隆不含它们。
+
+### 可选 GPU 推理环境
+
+本机已有 runtime/ort-gpu 时跳过。下列命令仅用于缺少该目录、且有兼容 NVIDIA 驱动的新机器。版本对应本机原安装缓存。日常运行不依赖下载的 wheel 文件。
+
+```bash
+(
+  cd piper_ws/pbvs_sim || exit 1
+  test ! -e runtime/ort-gpu || exit 1
+  .venv/bin/python -m pip install --no-deps --target runtime/ort-gpu \
+    onnxruntime-gpu==1.20.2 nvidia-cuda-runtime-cu12==12.4.127 \
+    nvidia-cuda-nvrtc-cu12==12.4.127 nvidia-cublas-cu12==12.4.5.8 \
+    nvidia-cudnn-cu12==9.1.0.70 nvidia-cufft-cu12==11.2.1.3 nvidia-curand-cu12==10.3.5.147
+)
+```
+
+### 本机编译与检查
+
+```bash
+cd /home/fec/piper-vision-servo
+./scripts/build_runtime.sh
+source /opt/ros/humble/setup.bash
+source piper_ws/runtime/install/setup.bash
+ros2 pkg executables piper_pbvs_ctrl
+ros2 run piper_pbvs_ctrl pbvs_runtime --help
+ros2 launch piper_pbvs_ctrl observation.launch.py --show-args
+(cd piper_ws/src/piper_pbvs_ctrl && python3 -m pytest -q -p no:cacheprovider test)
+piper_ws/pbvs_sim/.venv/bin/python tests/regression/vision_smoke.py
+```
+
+运行版只构建 description、gazebo、msgs 和 pbvs_ctrl，不安装旧 Piper 执行节点。运行前缀是 piper_ws/runtime/install。使用新终端，不叠加旧 piper_ws/install。构建还把 detector.py 与 best.onnx 按字节导出到 runtime/vision，已存在但不同就拒绝覆盖。视觉冒烟测试使用仓库中的 tests/fixtures/board.png。
+
+全包开发检查可从项目根目录执行以下命令。此过程不调用设备。
+
+```bash
+source /opt/ros/humble/setup.bash
+(cd piper_ws && colcon --log-base runtime/all_logs build --base-paths src --build-base runtime/all_build --install-base runtime/all_install)
+source piper_ws/runtime/all_install/setup.bash
+(cd handeye_ws && colcon --log-base runtime/verify_logs build --base-paths src --build-base runtime/verify_build --install-base runtime/verify_install)
+```
+
+legacy scripts/build.sh 会尝试 rosdep 安装和写旧前缀，日常使用 build_runtime.sh。不要在备份目录内编译。
+
+<a id="offline"></a>
+## 2 离线验证与轻量仿真
+
+在根目录运行。第一项是旧控制器的数值对照，第二项覆盖新版规划器、标定和监督逻辑，第三项使用私有话题合成反馈及视觉输入。看到 loss inhibits recording 表示无效观测后不再新增候选记录。
+
+```bash
+source /opt/ros/humble/setup.bash
+source piper_ws/runtime/install/setup.bash
+(cd piper_ws/src/piper_pbvs_ctrl && PYTHONPATH=. python3 -B scripts/run_benchmark.py)
+(cd piper_ws/src/piper_pbvs_ctrl && OPENBLAS_NUM_THREADS=1 python3 -m pytest -q test)
+ROS_DOMAIN_ID=98 ROS_LOCALHOST_ONLY=1 python3 -B tests/regression/shadow_ros.py
+```
+
+轻量模型使用旧数值控制器，适合检查 ROS 消息链。两个终端都先执行以下公共命令。
+
+```bash
+cd /home/fec/piper-vision-servo
+source /opt/ros/humble/setup.bash
+source piper_ws/runtime/install/setup.bash
+export ROS_DOMAIN_ID=75 ROS_LOCALHOST_ONLY=1
+```
+
+终端 1 启动，终端 2 查询。用 Ctrl+C 分别退出。
+
+```bash
+# 终端 1
+ros2 launch piper_pbvs_ctrl pbvs_sim.launch.py
+```
+
+```bash
+# 终端 2
+ros2 topic echo /pbvs/status --once
+ros2 topic hz /pbvs/status
+```
+
+<a id="gazebo"></a>
+## 3 Gazebo 三维仿真
+
+先按[安装说明](#setup)构建。保持显示会话可用，在工程根目录运行。四种模式每次选一个，互斥使用域 74、localhost 和 Gazebo 端口 11375。
+
+```bash
+cd /home/fec/piper-vision-servo
+./scripts/simulation.sh panel
+```
+
+平移速度 5–100 mm/s，默认 35。角速度滑块 1–20 °/s，默认 10，限制的是旋转角参数的变化率。可同时按平移键和旋转键，松开后目标保持当前位置和姿态。
+
+| 操作 | 范围与行为 |
+|---|---|
+| 左右、上下、Q/E | 相对初始相机画面横向 ±220 mm、竖向 ±105 mm、深度 ±150 mm，Q 拉近，E 推远 |
+| W/S、A/D、Z/X | 分别减小或增大 X、Y、Z 角，限制为 ±12°、±22°、±90°。相对初始盘面，采用 Rz Ry Rx 顺序，单独调 Z 时绕盘面法线旋转 |
+| 水平往返、圆形 | 横向往返、半径 65 mm 圆周 |
+| 旋转、复合 | 盘面往复 ±60°、三轴平移叠加三轴旋转 |
+| R、空格 | R 将位置和姿态一起回中，空格停止虚拟目标 |
+
+这些数值是输入上限。默认初姿从中心单轴试算，X 倾斜约 −10.7° 至 +8.6°，Y 倾斜约 ±20°。面板根据 290 mm 悬停目标逐步求逆解，对关节限位保留 0.08 rad 余量，避开腕部第五轴零位附近，目标中心和 TCP 高度须至少 120 mm。组合姿态可能提前触发“已到边界”，可反向移动或回中。此检查不保证全程无碰撞或始终可见。失去视觉时自动停住目标，仍可尝试 R 回中。面板模式仅使用视觉观测估计角速度，真值用于显示与评分。绿色区域对应位置误差小于 5 mm。
+
+点击“打开三维视图”启动 gzclient。关闭面板或在启动终端按 Ctrl+C 后等待 STOP_OK。该入口仅结束本次子进程，超时保留会话号供检查，不做全局杀进程。空格只停目标。需要单独查看腕部图像时另开终端。
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_DOMAIN_ID=74 ROS_LOCALHOST_ONLY=1
+export FASTRTPS_DEFAULT_PROFILES_FILE=/home/fec/piper-vision-servo/piper_ws/pbvs_sim/panel_transport.xml
+ros2 run rqt_image_view rqt_image_view
+```
+
+选择 /pbvs/camera/image_raw。结束时自行关闭单独启动的查看器。运行下一轮前退出该域其他节点。
+
+### 自动验收
+
+```bash
+./scripts/simulation.sh auto
+./scripts/simulation.sh probe
+PBVS_TRANSPORT=default ./scripts/simulation.sh auto
+```
+
+auto 是 0.1 m/s 峰值正弦、遮挡和重现，probe 是离屏面板的静止、35 mm/s 水平、回中、圆形、旋转、复合、手动 Z 轴负转 90° 和停止。第三条保留原自动传输对照。每次新目录由 RUN= 输出，进入其 piper_ws/pbvs_sim 查看 sim.log、results/metrics.txt、CSV 与预览。probe 记录 Qt 图像更新及 TCP 位置和姿态误差，未测屏幕合成。
+
+无 GPU 库时用以下 CPU 推理入口，仍需有效桌面，渲染由系统选择。
+
+```bash
+PBVS_RENDERER=system PBVS_BACKEND=cpu ./scripts/simulation.sh panel
+```
+
+默认域隔离检查要求无其他节点。不要在实物网络启动 Gazebo，不用旧 stop_sim.sh 结束新入口。原 pbvs_sim 下脚本、面板及模型保留用于回放，不会自动获得新启动器的传输和退出改进。
+
+### 任务书仿真回归
+
+```bash
+cd /home/fec/piper-vision-servo
+./scripts/simulation.sh accept
+```
+
+从根目录运行 `./scripts/simulation.sh accept`。除原有 Gazebo 环境外，网格检查使用 g++、pkg-config、libfcl-dev、libassimp-dev。保留 RUN 对应目录，原始记录在其中的 piper_ws/pbvs_sim/results 下。在该场景目录可用 `python3 /home/fec/piper-vision-servo/tests/regression/accept.py results/accept` 离线复算。非零退出表示未通过或记录不全。旧 auto 的 2.5 秒长遮挡仍保留。新启动器默认使用 alignment 初姿，旧 tracking 仍在 scene.py。
+
+- 每次连续改变目标板位姿，保持 4 秒，三个板局部轴各 10 次。板相对中心姿态交替 ±7.5°，同轴相邻目标相差 15°，首次及换轴时偏差较小。叠加平移扰动。记录实际初始角度，未穷举全部组合。
+- 用 Gazebo 目标真值和实测关节正解计分。理想 TCP 在板前方 290 mm，属于非接触悬停对准。真值只用于评分。取最后一次误差越界或停发之后持续合格至该步结束的起点，限 3 秒。静态位置和角度严格小于 5 mm、5°。末秒 TCP 三轴极差向量的模小于 5 mm 作为附加抖动筛查。每步指令频率至少 10 Hz。至少 29 次通过。
+- 随后沿世界 Y 轴以 40 mm 振幅、0.1 m/s 峰值正弦运动 10 秒。附加跟随判据为零延时相关系数至少 0.95、指令间隔至多 150 ms。另安排 1 秒遮挡，从隐藏阶段开始到识别和恢复跟踪均限 2 秒。收敛和重捕获使用仿真时间，频率使用墙钟时间。
+- 从伺服日志开始检查六轴位置限位。按控制采样检查非相邻连杆、夹爪、地面和板，包围盒不能确认分离时用 FCL 检查连杆 STL。手指使用全行程包围盒，不判定两指间接触。固定底座与地面、相邻安装面、仅有视觉模型的相机和支架和未建模销钉不在范围内。采样间隔内的碰撞与启动复位阶段未验证。不得外推至实物。
+
+### 本机回归结果
+
+2026-12-16 的两次测试分别验证自动验收和交互面板。两者均使用居中的 D435 外壳和标定光学系。
+
+- [自动验收](docs/regression/accept-20261216.txt)（accept.4fCcw6Wr）通过 30/30。末秒最大误差 3.194 mm、0.646°，最长收敛 2.274 s。动态平均 1.966 mm、最大 13.749 mm，遮挡开始后 1.034 s 恢复指令。此轮在新增面板专用角速度预测前完成。
+- [面板回归](docs/regression/probe-20261216.txt)（probe.qffVfNQc）使用 35 mm/s 和 10 °/s。60° 旋转、复合、手动 −90° 的平均姿态误差依次为 0.705°、1.333°、0.985°。复合位置误差均值 4.002 mm，峰值 7.107 mm，76.523% 的采样小于 5 mm。err 数组依次为均值、均方根、中位数、95 分位、最大值和小于 5 mm 的百分比。该测试未遍历整个工作空间。
+
+#### 历史结果
+
+[2026-12-15 逐次数据](docs/regression/accept-20261215.txt) 来自 accept.nsCCrMB4。首轮 accept.10KtaVCc 使用 tracking 初姿，第 3、5 关节触限后丢失目标，未通过。改用 alignment 初姿后，场景随起始姿态重新生成，目标板中心随之改变。新旧动态误差不可作为单独某个算法改动的对照。
+
+第二轮 30 步均在 3 秒内持续进入误差阈值，平均 1.278 秒，最长 2.190 秒。末秒最大位置误差 3.002 mm，最大角误差 0.565°。第 4 步附加运动范围 5.209 mm 超出筛查值，合计 29/30。动态 498 个控制点，平均 1.878 mm，最大 16.687 mm。从隐藏开始到识别 1.032 秒，到恢复指令 1.100 秒。7258 个控制样本最小关节位置余量 0.204 rad，检查范围内未检出相交。原始 summary.txt 将间隔 120 秒的两段 initial 合并，故该行频率无效。已将首段改名 warmup，逐次数据由独立计分脚本生成，不受影响。
+
+### 结果复算和离线自检
+
+使用实际 RUN 路径。以下示例引用本机保留的 12 月 16 日验收场景。accept.py 针对完整 30 步数据，auto 模式只运行 stats.py 和 ages.py，并把前缀换成 results/auto。重算不需要启动 Gazebo。
+
+```bash
+root=/home/fec/piper-vision-servo
+run="$root/piper_ws/runtime/accept.4fCcw6Wr"
+(
+  cd "$run/piper_ws/pbvs_sim" || exit 1
+  python3 "$root/tests/regression/accept.py" results/accept
+  python3 "$root/tests/regression/stats.py" auto results/accept
+  python3 "$root/tests/regression/ages.py" results/accept
+)
+```
+
+面板逻辑和伺服单元测试在新终端运行。测试从 runtime 安装目录读取机器人描述，无需预先启动 Gazebo。若开启面板后需要取单帧，在另一个加载域 74 的终端进入同目录执行 `python3 capture.py`，会写入 gazebo-frame.png。
+
+```bash
+cd /home/fec/piper-vision-servo/piper_ws/pbvs_sim
+source /opt/ros/humble/setup.bash
+source ../runtime/install/setup.bash
+python3 -B -m unittest check_panel check_scene
+.venv/bin/python -B check_servo.py
+```
+
+<a id="robot"></a>
+## 4 实机操作
+
+当前目标为非接触悬停。实机影子示例距离 150 mm，Gazebo 为 290 mm。模型 TCP 偏置 135.8 mm 尚未精标。相机居中、销尖对孔和接触插入是不同实验。本版不执行插入或夹爪动作。现场风险评估和人员隔离参见 [OSHA 机器人安全资料](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4) 与设备手册。
+
+| 终端 | 工作 | 切换模式时 |
+|---|---|---|
+| A | RealSense 相机 | 保留到确认停稳 |
+| B | 图像、内参和话题检查 | 只观察 |
+| C | 四色识别 | 只保留一个可信发布者 |
+| D | receive 读取关节 | control 或 reset 前退出 |
+| E | readonly → shadow → control | 退出前一个再开下一个 |
+| F | 状态、记录和复核 | 不发送指令 |
+
+
+**现场未验收。以下涉及设备的命令本次均未执行。** 本文把连接、只读、候选计算和运动分开。连接或使能、发运动指令均须另行获得现场授权。未接硬件时可做 4.1。开始前阅读[安全边界](docs/safety.md)。
+
+### 4.1 环境与无设备演练
+
+先按[安装说明](#setup)编译。之后每个新终端均先执行下列公共环境。不要加载旧工作区或其他机器人的 overlay。
+
+```bash
+cd /home/fec/piper-vision-servo
+source /opt/ros/humble/setup.bash
+source piper_ws/runtime/install/setup.bash
+export ROS_DOMAIN_ID=76 ROS_LOCALHOST_ONLY=1
+ros2 pkg prefix piper_pbvs_ctrl
+ros2 run piper_pbvs_ctrl pbvs_runtime --help
+```
+
+应定位到 piper_ws/runtime/install。以下演练临时切到 98 域并重映射到带时间戳的测试名称。只使用合成数据，无需接设备或安装现场权限。
+
+```bash
+ROS_DOMAIN_ID=98 python3 -B tests/regression/shadow_ros.py
+```
+
+看到 shadow candidates 及 loss inhibits recording，说明候选产生且无效观测后停止记录。不得将合成测试发布到运行中的实物域。
+
+### 4.2 连接前检查
+
+1. 按设备铭牌和厂家手册确认型号、固件、供电、负载、工具及 D435 序列号。记录安装方向、适配器标识、总线拓扑和急停验证记录。
+2. 由现场负责人在设备隔离、负载有可靠支撑的状态下完成安装与接线。先验证不依赖上位机的保护与停止回路。单独连接相机也要检查支架、电缆余量、USB 带宽与供电。
+3. 使用已批准的现场流程准备 SocketCAN。只在核准连接后用 `ip -details link show type can` 核对接口名称、状态和速率。SDK 0.6.2 中构造函数使用 1 Mbit/s，不能用该数字推断具体硬件的配置。对不上就停止。
+4. 排除旧 piper_single_ctrl、其他 SDK 进程、示教、其他主站、回放和 bridge。新模式不需要 start_single_piper.launch.py。不要照抄历史实验里的使能命令。
+
+### 4.3 D435 与视觉
+
+终端 A 加载公共环境后启动相机。以下仅代表原项目配置。检查 D435 实际支持的 profile、光学坐标和 CameraInfo。
+
+```bash
+ros2 launch realsense2_camera rs_launch.py enable_color:=true enable_depth:=true align_depth.enable:=true pointcloud.enable:=false rgb_camera.color_profile:=1280x720x15 depth_module.depth_profile:=640x480x15
+```
+
+终端 B 依次检查，hz 用 Ctrl+C 结束。rqt 中选彩色图或 /vision/annotated_image。
+
+```bash
+ros2 topic list
+ros2 topic echo /camera/camera/color/camera_info --once
+ros2 topic hz /camera/camera/color/image_raw
+ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
+ros2 run rqt_image_view rqt_image_view
+```
+
+终端 C 启动四色感知。下例使用历史板中心间距和示例内参，仅用于核验流程，设备更换前后必须按[标定说明](docs/calibration.md)重新确认。
+
+```bash
+mkdir -p piper_ws/camera_vision/records
+./scripts/observe_vision.sh --width-mm 114 --height-mm 80 --calibration config/rgb-1280x720.json
+```
+
+脚本切到 piper_ws/camera_vision，强制深度配对，默认 CPU。检查 `ros2 topic echo /vision/quality --once` 的 source=live、frame_id、state=TRACKING、depth_status=valid、sync_dt_ms=0、stamp 和深度差。图像过期、回放、异常深度、错误坐标系均不应进入控制。记录保存在该目录的 records/时间标签 下。旧 start_camera.sh 和 run_live_view.sh 固定域 0，不要混用。
+
+### 4.4 读取机械臂反馈（Readonly）
+
+以下部分从此开始需要另行批准实际 CAN 连接。终端 D 启动唯一只收反馈的进程。下例 can0 只在现场确认映射后使用。
+
+```bash
+ros2 run piper_pbvs_ctrl pbvs_runtime receive --channel can0
+```
+
+该入口只创建 python-can 接收器，过滤 0x2A5–0x2A7，不构造 SDK，不注册运动接口。应用层不调用 send；如果现场要求物理总线静默，还需硬件支持并验收 listen-only。终端 E 加载公共环境后执行：
+
+```bash
+ros2 topic echo /pbvs/measured/joints --once
+ros2 topic hz /pbvs/measured/joints
+ros2 launch piper_pbvs_ctrl observation.launch.py mode:=readonly
+```
+
+检查 joint1 到 joint6 顺序、弧度、时间戳持续增加，且与独立测量一致。终端 F 用 `ros2 topic echo /pbvs/runtime/status` 观察 READONLY 或 WAITING 和原因。只读不依赖标定，图像缺失会显示空帧龄。末端位置在影子模式由实测关节 FK 得到，不冒充固件末端反馈。
+
+### 4.5 只计算候选指令（Shadow）
+
+停止终端 E 的只读观察节点，保留 A、C、D。用经核验的标定替代示例。候选日志以独占新建方式写入，不会覆盖旧文件。
+
+```bash
+ros2 run piper_pbvs_ctrl pbvs_runtime shadow \
+  --calibration "$PWD/handeye_ws/calibrations/piper_d435_eih.calib" \
+  --output "$PWD/piper_ws/runtime/shadow-$(date +%Y%m%d-%H%M%S).jsonl"
+```
+
+也可使用 `ros2 launch piper_pbvs_ctrl observation.launch.py mode:=shadow calibration:="$PWD/handeye_ws/calibrations/piper_d435_eih.calib"`，二选一。记录包含单调时间、关节名、q、rad、duration 和空 speed_percent。检查目标移动方向、首次接近方向、速度和位姿连续性。遮挡后应停止追加记录。不要把日志作为可下发轨迹。日志为空时先看 WAITING。检查结束用 Ctrl+C 各自关闭。禁止用真实运动填补只读验证缺失。
+
+**切换前复核**　固定目标板并核对 status 的 target 和 tcp。只移动目标板，检查目标变化方向和尺度，再遮挡目标，确认 WAITING 和日志停写。第一个终端中设置的环境变量不会自动传到另一个终端。以下命令仅在终端 F 读取刚生成的影子记录。
+
+```bash
+ros2 topic echo /pbvs/runtime/status --once
+log=$(ls -t piper_ws/runtime/shadow-*.jsonl | head -n 1)
+test -n "$log" && tail -n 3 "$log"
+ros2 topic info /vision/quality --verbose
+```
+
+### 4.6 实机控制、停止与复位（Control）
+
+本仓库没有可用的实物运动预设。下述命令是未来现场验收入口，当前不可直接放行。
+
+1. 先完成独立保护、负载、停止距离、故障应对、工作空间、标定与影子验证。确认当前固件的状态字、时间源和 SDK 停止语义。确认仅接受非接触悬停，未实现插入。
+2. 由独立复核人员依据 piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml 创建 /etc/piper-pbvs/site.yaml。所有 null 必须实测填写。审核原始字节及设备后由另一名有权人员在同目录的 accepted.sha256 中登记 64 位小写 SHA256 纯摘要。目录与两文件必须属 root、禁止组和其他用户写入、禁止符号链接。服务账号需有 /var/lib/piper-pbvs 的创建和归档权限。不得用 sudo 运行控制节点。具体文件授权由现场管理。摘要防误改，不是身份签名。
+   当前模板已写入 controller=alignment、camera_color_optical_frame 和旧标定换算矩阵。核对板尺寸、相机内参和模型摘要、置信度、TCP、悬停距离、速度、关节及工作空间限制。默认影子限速 0.06 m/s 低于任务书动态目标，不能直接当作实物许可。以下只查询文件，不生成批准摘要。
+
+   ```bash
+   cat piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml
+   sha256sum handeye_ws/calibrations/piper_d435_eih.calib ~/.ros2/easy_handeye2/calibrations/piper_d435_eih.calib
+   sha256sum /etc/piper-pbvs/site.yaml
+   cat /etc/piper-pbvs/accepted.sha256
+   ```
+
+3. 停止 receive、shadow、只读节点及其他控制程序，保留相机和唯一的可信 /vision/quality 发布者。确认编号、固件和期限。控制 owner 独占 SDK，自己采集反馈，无需旧驱动。系统不会自动使能、自动切换至就绪模式或解除急停。只有现场独立流程已确认处于允许的健康 CAN MOVE J 状态、六轴已获许可且停稳，才可能通过预检。无法确认时禁止继续。
+4. 获得本次实物运动的独立授权后，使用本地非 root 终端运行 `ros2 run piper_pbvs_ctrl pbvs_runtime control`。核对显示的序列号、通道、固件及倍率，在 30 s 内手动输入一次性确认短语。启动会建立持久锁存。第一份候选仅用于进入授权状态，下一份新指令才有机会执行。**确认后可能发生运动，不再有第二次提示。**
+5. 正常结束用 Ctrl+C。父进程撤销输入，子进程收到退出请求后如已授权则请求 SDK 快速停止，再检查实际反馈。该实现没有经实测的缓停或安全等级。没有 STOP_CONFIRMED 时按未停稳处理，必要时使用现场独立硬件保护。确认实际停稳后再关闭视觉与相机。
+6. 故障或退出后停留锁存。排除原因，确认人员、支撑、设备状态和通讯安全后，另行授权 `ros2 run piper_pbvs_ctrl pbvs_runtime reset`。仅用于停稳复核并归档软件锁存，仍会连接 SDK；不恢复使能、不复位硬件急停、不续跑。没有稳定反馈时禁止手工删除锁存。再次进入控制必须重新授权。
+
+具体阈值、复测和回退见[参数手册](docs/parameter_tuning.md)。任何步骤没有现场依据都只运行离线和影子流程。
+
+<a id="data"></a>
+## 5 拍照、记录、回放和遮挡
+
+终端 B 先加载 4.1 环境。单帧取图需要 A，相机位姿显示还需要 C。拍照写到单独目录，看到 image 与 info 两项才算成功。可用 Ctrl+C 结束显示。
+
+```bash
+shot=$(mktemp -d "$PWD/piper_ws/runtime/photo.XXXXXXXX")
+script="$PWD/piper_ws/camera_vision/capture_real.py"
+(cd "$shot" && python3 "$script")
+python3 piper_ws/camera_vision/view_rgb_depth_pose.py
+```
+
+**录包**　保留 A，在另一终端加载 4.1 环境。先静止，再移动板，短时间遮挡后恢复。用 Ctrl+C 正常结束写盘，保存输出的绝对路径。留意磁盘剩余空间。旧 record_static.sh 和 record_dynamic.sh 固定域 0，当前使用域 76 的 rosbag2。
+
+```bash
+mkdir -p "$PWD/piper_ws/camera_vision/bags"
+bag="$PWD/piper_ws/camera_vision/bags/board-$(date +%Y%m%d-%H%M%S)"
+echo "$bag"
+ros2 bag record -s sqlite3 -o "$bag" \
+  /camera/camera/color/image_raw /camera/camera/color/camera_info \
+  /camera/camera/aligned_depth_to_color/image_raw \
+  /camera/camera/aligned_depth_to_color/camera_info
+ros2 bag info "$bag"
+```
+
+**离线复算**　可在上面同一终端运行。新终端先把 bag 设为刚保存的绝对路径。正常复算、逐帧审计和人为遮挡分别写入 records 下的独立目录。遮挡示例需录制超过 7 秒。输出包括 measurements.csv、summary.json、calibration.json 和预览图。
+
+```bash
+test -d "$bag" && (
+  export ROS_DOMAIN_ID=81 ROS_LOCALHOST_ONLY=1
+  export PIPER_VISION_ROOT="$PWD/piper_ws/runtime/vision"
+  cd piper_ws/camera_vision || exit 1
+  mkdir -p records
+  cmd=(../pbvs_sim/.venv/bin/python -B vision.py --width-mm 114 --height-mm 80 --require-depth --bag "$bag")
+  tag=$(date +%Y%m%d-%H%M%S)
+  "${cmd[@]}" --label "paired-$tag"
+  "${cmd[@]}" --all-rgb --label "audit-$tag"
+  "${cmd[@]}" --mask 5 7 --label "mask-$tag"
+)
+```
+
+如需按原节奏检查 ROS 消息，在两个新终端分别加载 4.1 环境，再各自执行 `export ROS_DOMAIN_ID=81`。终端一在根目录执行下列命令，终端二设置 bag 绝对路径后运行 `ros2 bag play "$bag" --rate 1`。回放结束后 Ctrl+C 关闭终端一。禁止在实机域回放。
+
+```bash
+export PIPER_VISION_ROOT="$PWD/piper_ws/runtime/vision"
+cd piper_ws/camera_vision
+mkdir -p records
+../pbvs_sim/.venv/bin/python -B vision.py --width-mm 114 --height-mm 80 --require-depth --replay --seconds 0
+```
+
+<a id="calib"></a>
+## 6 标定和独立识别
+
+### 6.1 复用当前手眼参数
+
+日常无需重标。核对相机与工具未重新安装，检查两份文件摘要均为 d1ec9f8483a19459b315523f95de8a13347287a635729d5e680ace3a2156b52d。加载器已经补过一次光学转换。下列检查只读取文件。
+
+```bash
+cd /home/fec/piper-vision-servo
+source piper_ws/runtime/install/setup.bash
+python3 - <<'PY'
+from piper_pbvs_ctrl.runtime import alignment_camera, D435_PATH
+print(alignment_camera(D435_PATH))
+print(alignment_camera('handeye_ws/calibrations/piper_d435_eih.calib'))
+PY
+```
+
+平移约为 [−60.81, 31.07, 62.43] mm。历史样本一致性 RMS 15.57 mm 和 2.38°，实际销尖偏差仍需测量。TCP 标定方法见[几何说明](docs/calibration.md)。
+
+### 6.2 ArUco 与棋盘格识别
+
+只保留相机 A，另开终端加载 4.1 环境。ArUco ID 582 黑框边长示例为 50 mm，按实际测量填写。另一个同域终端用 `ros2 topic echo /hole_pose_in_camera --once` 或 rqt 查看 /aruco/debug_image。该输出不能直接代替四色板的 /vision/quality。
+
+```bash
+ros2 run piper_pbvs_ctrl aruco_target_node --ros-args \
+  -p image_topic:=/camera/camera/color/image_raw \
+  -p camera_info_topic:=/camera/camera/color/camera_info \
+  -p target_id:=582 -p marker_size_m:=0.05
+```
+
+棋盘格只做视觉检查时，先停止其他视觉发布者。11×8 为内角点个数，边长单位为 mm。历史 20 mm 棋盘不能用于下节固定 15 mm 的求解脚本。
+
+```bash
+mkdir -p piper_ws/camera_vision/records
+./scripts/observe_vision.sh --board 11 8 --square-mm 15 --seconds 60
+```
+
+### 6.3 单独采集和求解新标定
+
+仅用于新增实验。保留 A 和 D，关闭控制、影子及其他机械臂 TF。各终端加载 4.1 环境。终端 E 启动下列 TF，在终端 F 用 `ros2 run tf2_ros tf2_echo base_link flange` 确认变换持续更新，Ctrl+C 退出查看。
+
+```bash
+ros2 launch piper_pbvs_ctrl flange_tf.launch.py
+```
+
+固定棋盘。以下从根目录导入只读采样函数，在 ROS 初始化前设置两个话题重映射。使用 python3 -c 保留终端输入。每次由现场人员按批准流程调整姿态并停稳后，按 Enter 采集，至少 15 组，覆盖多轴旋转，最后 3 组留作验证。输入 q 回车退出。采样程序不会控制机械臂。
+
+```bash
+mkdir -p handeye_ws/runtime
+samples=$(mktemp -d "$PWD/handeye_ws/runtime/chess.XXXXXXXX")
+echo "$samples"
+PYTHONPATH="$PWD/piper_ws/src/piper_pbvs_ctrl/scripts:${PYTHONPATH:-}" \
+python3 -c 'import sys
+from pathlib import Path
+from handeye_calibrate import capture
+folder = Path(sys.argv.pop(1))
+capture(folder)' "$samples" --ros-args \
+  -r /camera/color/image_raw:=/camera/camera/color/image_raw \
+  -r /camera/color/camera_info:=/camera/camera/color/camera_info
+```
+
+停掉采集和 TF 后可离线计算。在同一终端执行，或重新指定 samples 的绝对路径。输出 calibration_candidates.json，比较 TSAI、PARK、HORAUD 及留出误差。不要用它覆盖当前 .calib。当前 alignment 绑定了原文件摘要，新标定需单独验证和更新配置。
+
+```bash
+python3 piper_ws/src/piper_pbvs_ctrl/scripts/handeye_calibrate.py solve --dataset "$samples"
+```
+
+<a id="model"></a>
+## 7 数据集、训练与导出
+
+正常运行使用现有 best.onnx，无需重训。训练在独立临时工作目录进行，避免改写当前权重。新环境安装依赖需要网络和磁盘空间。不指定预训练权重时 train.py 从模型结构开始训练。下例只导出到训练目录，未替换现场模型。
+
+```bash
+cd /home/fec/piper-vision-servo
+source /opt/ros/humble/setup.bash
+source piper_ws/runtime/install/setup.bash
+root=$PWD
+work=$(mktemp -d "$root/piper_ws/runtime/training.XXXXXXXX")
+echo "$work"
+python3 -m venv --system-site-packages "$work/venv"
+"$work/venv/bin/python" -m pip install -r requirements/training.txt
+(
+  cd "$work" || exit 1
+  venv/bin/python "$root/piper_ws/pbvs_sim/dataset.py" &&
+  venv/bin/python "$root/piper_ws/pbvs_sim/train.py" &&
+  venv/bin/python "$root/piper_ws/pbvs_sim/export_model.py" runs/target_pretrained/weights/best.pt --size 192
+)
+```
+
+<a id="debug"></a>
+## 8 故障定位与结果索引
+
+| 现象 | 优先排查 |
+|---|---|
+| 找不到包、启动旧节点 | 新终端加载 runtime/install，检查 `ros2 pkg prefix piper_pbvs_ctrl`。旧 piper_ws/install 不用于实机 |
+| 仿真启动失败 | 查看 RUN 下的 sim.log、桌面显示、端口 11375 和域 74。不要全局终止其他会话 |
+| 图像黑屏、无有效目标 | 检查话题前缀、1280×720 内参、颜色顺序、深度对齐、图像帧龄与 QoS |
+| 一直 WAITING | 查 /pbvs/runtime/status 的 reason、关节时间戳、图像前后是否有两帧反馈、法向与标定摘要 |
+| 候选角度异常 | 停在影子模式，核对关节顺序、固件模型、手眼方向、TCP 和板的负 Z 悬停方向 |
+| 现场配置缺失或锁存 | 不跳过检查，不手工删锁。按 4.6 核对停稳与现场复核流程 |
+| 论文统计 | [逐次结果](docs/regression/accept-20261216.txt) 和 [软件验证](docs/alignment.md)。不要混用仿真、理想闭环和实测数据 |
+
+补充资料见[参数表](docs/parameter_tuning.md)、[故障表](docs/troubleshooting.md)、[架构](docs/architecture.md)和[安全边界](docs/safety.md)。

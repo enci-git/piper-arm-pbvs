@@ -1,0 +1,14 @@
+image widget updates fps 29.964345642638545 gaps ms median p95 max [32.049316  47.9111007 50.330397 ]
+stop 377 live 1.0 err [  1.241   1.241   1.241   1.244   1.249 100.   ] target and TCP span mm [0.    0.    0.    0.001 0.013 0.024]
+sweep 2003 live 1.0 err [ 1.907  2.138  1.696  3.662  7.127 98.852] target and TCP span mm [ 92.957 320.414  18.346  93.91  322.158  19.983]
+distance corr 0.9998792579779248
+home 876 live 1.0 err [ 1.939  2.204  2.055  2.838  9.191 96.804] target and TCP span mm [ 31.882 109.896   6.292  33.726 115.785   9.504]
+circle 1126 live 1.0 err [ 1.99   2.395  1.645  4.604  9.014 95.471] target and TCP span mm [ 59.895 124.726  95.298  61.275 129.12   96.228]
+distance corr 0.9994008030689641
+rotate 1502 live 1.0 err [  1.132   1.267   1.102   2.209   2.771 100.   ] target and TCP span mm [0.    0.    0.    2.163 3.381 2.789]
+angle error deg mean/p95/max [0.705 1.438 2.291] peak board/tool deg [59.99981801 59.58645457]
+mixed 2002 live 1.0 err [ 4.002  4.245  4.145  6.301  7.107 76.523] target and TCP span mm [ 97.471 147.581  41.206  99.987  77.063  78.818]
+angle error deg mean/p95/max [1.333 2.04  2.442] peak board/tool deg [25.84960525 25.6732421 ]
+manual_z 1252 live 1.0 err [  1.283   1.341   1.346   1.898   1.986 100.   ] target and TCP span mm [0.    0.    0.    1.466 2.594 2.089]
+angle error deg mean/p95/max [0.985 1.351 1.863] peak board/tool deg [90.         91.00375024]
+stop2 376 live 1.0 err [  1.234   1.234   1.234   1.234   1.234 100.   ] target and TCP span mm [0.    0.    0.    0.    0.    0.006]

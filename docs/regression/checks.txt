@@ -1,0 +1,44 @@
+39 preserved byte-for-byte
+Index and HEAD unchanged
+Starting >>> piper
+Starting >>> piper_description
+Starting >>> piper_gazebo
+Starting >>> piper_msgs
+Starting >>> piper_pbvs_ctrl
+Finished <<< piper_gazebo [0.86s]
+Finished <<< piper_description [0.89s]
+Finished <<< piper_pbvs_ctrl [0.93s]
+Finished <<< piper [1.06s]
+[Processing: piper_msgs]
+Finished <<< piper_msgs [33.4s]
+
+Summary: 5 packages finished [33.6s]
+Starting >>> easy_handeye2_msgs
+[Processing: easy_handeye2_msgs]
+Finished <<< easy_handeye2_msgs [30.2s]
+Starting >>> easy_handeye2
+[Processing: easy_handeye2]
+Finished <<< easy_handeye2 [31.0s]
+
+Summary: 2 packages finished [1min 1s]
+Starting >>> piper_description
+Starting >>> piper_gazebo
+Starting >>> piper_msgs
+Finished <<< piper_description [0.10s]
+Starting >>> piper_pbvs_ctrl
+Finished <<< piper_gazebo [0.10s]
+Finished <<< piper_msgs [0.44s]
+[Processing: piper_pbvs_ctrl]
+Finished <<< piper_pbvs_ctrl [30.4s]
+
+Summary: 4 packages finished [30.8s]
+Summary: 52 tests, 0 errors, 0 failures, 0 skipped
+....................................................                     [100%]
+52 passed in 0.37s
+ONNX Runtime: ['CPUExecutionProvider']
+ONNX Runtime: ['CPUExecutionProvider']
+blank: no_detection exported CPU outputs equal; preview detected: True
+piper_pbvs_ctrl aruco_target_node
+piper_pbvs_ctrl pbvs_node
+piper_pbvs_ctrl pbvs_runtime
+piper_pbvs_ctrl sim_plant_node

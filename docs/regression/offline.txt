@@ -1,0 +1,9 @@
+=== PBVS Benchmark Report ===
+30-Trial Success Rate : 29/30 (96.7%)  [Target >= 95%]
+Static Pos Error (mm) : mean=3.64, max=47.88  [Target < 5.0 mm]
+Static Rot Error (deg): mean=1.24, max=13.19  [Target < 5.0 deg]
+Converge Time (s)     : mean=1.37, max=1.83  [Target <= 3.0 s]
+0.1m/s Track Final Err: pos=3.74 mm, rot=0.67 deg
+Dropout Re-acquire (s): 1.83 s  [Target <= 2.0 s]
+Control Compute Time  : 0.684 ms/step (max loop > 1462 Hz)  [Target >= 10 Hz]
+Joint Limit Violations: False  [Target False]

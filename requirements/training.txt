@@ -1,0 +1,2 @@
+ultralytics==8.3.228
+onnx==1.17.0

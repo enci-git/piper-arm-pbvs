@@ -1,0 +1,32 @@
+piper_pbvs_node:
+  ros__parameters:
+    # 话题与坐标系配置
+    joint_state_topic: "/pbvs/plant/measured"
+    joint_cmd_topic: "/pbvs/plant/reference"
+    hole_pose_topic: "/hole_pose_in_camera"
+    base_frame: "base_link"
+    flange_source_frame: "link6"
+    flange_frame: "flange"
+    camera_frame: "camera_color_optical_frame"
+
+    # 眼在手标定结果：实机标定完成后，将路径指向 handeye_calibrate.py 生成的 calibration_candidates.json
+    handeye_calibration_file: ""
+    handeye_method: "AUTO"   # AUTO 自动选择验证集 RMS 最小方案，也可填 TSAI / PARK / HORAUD
+    handeye_xyz_m: [0.0, -0.05, 0.04]
+    handeye_rpy_rad: [0.0, 0.0, 0.0]
+
+    # 末端法兰到销钉/夹爪工具尖端的偏置（单位：米、弧度）
+    tool_offset_xyz_m: [0.0, 0.0, 0.1358]
+    tool_offset_rpy_rad: [0.0, 0.0, 0.0]
+    hole_standoff_z_m: 0.0
+
+    # PBVS 闭环控制参数
+    control_rate_hz: 30.0
+    max_joint_vel_scale: 0.45
+    kp_pos_far: 3.5
+    kp_pos_near: 2.4
+    kp_rot_far: 3.2
+    kp_rot_near: 2.2
+    max_lin_vel: 0.30
+    max_ang_vel: 1.2
+    enable_control: false

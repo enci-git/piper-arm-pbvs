@@ -1,0 +1,7 @@
+Shadow calibration: piper_d435_eih.calib (easy_handeye2 + optical_frame)
+[INFO] [1797253626.600034981] [isolated_shadow_test]: Shadow only: /tmp/tmpe6i3x0gb/shadow.jsonl
+[INFO] [1797253626.608629432] [isolated_readonly_test]: readonly: 0 candidates, q=[ 0.    1.45 -1.35  0.    0.78  0.  ]
+[INFO] [1797253626.669814977] [isolated_shadow_test]: shadow: 1 candidates, q=[ 0.    1.45 -1.35  0.    0.78  0.  ]
+[INFO] [1797253627.610405327] [isolated_readonly_test]: readonly: 0 candidates, q=[ 0.    1.45 -1.35  0.    0.78  0.  ]
+observed ['READONLY', 'SHADOW', 'WAITING']
+shadow candidates 29 loss inhibits recording; no command publisher

@@ -1,2 +1,34 @@
-# piper-arm-pbvs
-PiPER 机械臂视觉伺服练习项目暂存
+# PiPER 眼在手视觉伺服
+
+目标是让六轴 PiPER 追踪四色销孔板。Gazebo 和实机四色板规划器共用优化版 PBVS 核心，见[迁移记录](docs/alignment.md)。**已验证范围是离线、ROS 合成输入和 Gazebo。实机运动尚未放行。**
+
+## [完整操作教程](TUTORIAL.md)
+
+[离线测试](TUTORIAL.md#offline) · [Gazebo 与连续 30 次实验](TUTORIAL.md#gazebo) · [实机分终端步骤](TUTORIAL.md#robot) · [录包回放](TUTORIAL.md#data) · [手眼标定](TUTORIAL.md#calib) · [模型训练](TUTORIAL.md#model)
+
+Ubuntu 22.04、ROS 2 Humble、Python 3.10。已有环境在新终端执行以下命令。
+
+```bash
+cd /home/fec/piper-vision-servo
+./scripts/build_runtime.sh
+./scripts/simulation.sh panel
+```
+
+方向键平移，Q/E 调深度，W/S、A/D、Z/X 分别绕 X、Y、Z 轴旋转。按 R 回中，空格停止目标。可选水平往返、圆形、旋转和复合轨迹。面板会检查悬停位姿是否可达，显示 TCP 位置和姿态误差。关闭面板退出本次仿真。
+
+仿真要求可用桌面；默认 NVIDIA 渲染和 CUDA。CPU 路线、自动实验与图像查看见[仿真手册](TUTORIAL.md#gazebo)。新机先读[安装说明](TUTORIAL.md#setup)。
+
+| 模式 | 入口 | 输出边界 |
+|---|---|---|
+| Simulation | scripts/simulation.sh | ROS 域 74，Gazebo JointTrajectory |
+| Hardware Readonly | pbvs_runtime readonly | 域 76，仅消费观测并输出状态。硬件接收器 receive 单独启动 |
+| Hardware Shadow | pbvs_runtime shadow | 域 76，候选关节角写入独立 JSONL，无运动发布器 |
+| Hardware Control | pbvs_runtime control | 仅经现场许可与本次交互授权，独立进程执行 MOVE J；无自动使能 |
+
+不要同时运行旧驱动和新入口，不要把 /joint_states 桥接到硬件。旧版硬件 launch 已退役。历史手眼记录不能直接用于换机后的 D435。
+
+## 技术资料
+
+- [系统架构](docs/architecture.md) · [参数表](docs/parameter_tuning.md) · [故障排查](docs/troubleshooting.md)
+- [安全与复位](docs/safety.md) · [坐标系和工具](docs/calibration.md) · [第三方来源](THIRD_PARTY.md)
+- [实验摘要](docs/WORKLOG_PBVS_REAL.md) · [居中相机验收](docs/regression/accept-20261216.txt) · [六自由度面板结果](docs/regression/probe-20261216.txt)

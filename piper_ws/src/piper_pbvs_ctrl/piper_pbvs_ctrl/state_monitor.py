@@ -1,0 +1,80 @@
+"""Timestamped measured feedback. Never accept command echoes as feedback."""
+from collections import deque
+from threading import Lock
+import math
+import struct
+import numpy as np
+from .robot_interface import NAMES, vector, check, finite
+from .safety.supervisor import fresh
+
+
+class StateMonitor:
+    def __init__(self, max_age):
+        self.age = max_age
+        self.history = deque(maxlen=512)
+
+    def add(self, now, stamp, q, names=NAMES):
+        check(tuple(names) == NAMES, 'joint names/order')
+        fresh(now, stamp, self.age)
+        check(not self.history or stamp > self.history[-1][0], 'feedback out of order')
+        self.history.append((stamp, np.array(vector(q))))
+
+    def latest(self, now):
+        check(self.history, 'no measured state')
+        stamp, q = self.history[-1]
+        fresh(now, stamp, self.age)
+        return q
+
+    def at(self, stamp):
+        for i in range(len(self.history)-1, 0, -1):
+            a, q = self.history[i-1]
+            b, r = self.history[i]
+            if a <= stamp <= b and b-a <= self.age:
+                return q + (r-q)*((stamp-a)/(b-a))
+        raise ValueError('missing exposure-time feedback')
+
+
+class FrameCache:
+    """Piper SDK 0.6.2 protocol_v2. Publish only complete three-pair updates."""
+    PAIRS = (0x2A5, 0x2A6, 0x2A7)
+    STATUS = (0x2A1, *range(0x261, 0x267))
+
+    def __init__(self):
+        self.frames = {}
+        self.lock = Lock()
+        self.previous = 0.
+        self.error = False
+
+    def receive(self, msg):
+        key = msg.arbitration_id
+        if key not in self.PAIRS+self.STATUS:
+            return
+        with self.lock:
+            stamp = msg.timestamp
+            if (msg.is_extended_id or msg.is_error_frame or msg.is_remote_frame
+                    or len(msg.data) != 8 or not finite(stamp)
+                    or (key in self.frames and stamp <= self.frames[key][0])):
+                self.error = True
+                return
+            self.frames[key] = stamp, bytes(msg.data)
+
+    def sample(self, wall, age, skew, control=False):
+        with self.lock:
+            check(not self.error, 'invalid CAN feedback')
+            needed = self.PAIRS + (self.STATUS if control else ())
+            if not all(k in self.frames for k in needed):
+                return None
+            for k in needed:
+                fresh(wall, self.frames[k][0], age)
+            if control:
+                status = self.frames[0x2A1][1]
+                check(status[:4] == bytes((1, 0, 1, 0)) and status[6:] == bytes(2),
+                      'not healthy CAN MOVE J')
+                check(all(self.frames[k][1][5] == 0x40 for k in self.STATUS[1:]),
+                      'not all drives enabled and healthy')
+            stamps = [self.frames[k][0] for k in self.PAIRS]
+            if min(stamps) <= self.previous or max(stamps)-min(stamps) > skew:
+                return None
+            self.previous = max(stamps)
+            return min(stamps), tuple(math.radians(x/1000) for k in self.PAIRS
+                                      for x in struct.unpack('>ii', self.frames[k][1]))

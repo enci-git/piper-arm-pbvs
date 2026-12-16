@@ -1,0 +1,18 @@
+# Observation / numerical analysis only. Never used as motion permission.
+frame: camera_color_optical_frame
+hz: 30
+image_age: 0.15
+joint_age: 0.15
+pair_skew: 0.03
+depth_mm: 10
+tcp_m: [0, 0, 0.1358]
+tcp_rpy: [0, 0, 0]
+joint_scale: 0.18
+standoff_m: 0.15
+pbvs:
+  kp_pos_far: 1.5
+  kp_pos_near: 1.0
+  kp_rot_far: 1.5
+  kp_rot_near: 1.0
+  max_lin_vel: 0.06
+  max_ang_vel: 0.35
