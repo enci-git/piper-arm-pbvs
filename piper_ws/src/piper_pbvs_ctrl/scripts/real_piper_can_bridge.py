@@ -31,31 +31,36 @@ class PiperBridge(Node):
         time.sleep(0.5)
 
         st = self.piper.GetArmStatus().arm_status
-        self.get_logger().info(f'Initial ctrl_mode={st.ctrl_mode}')
+        info0 = self.piper.GetArmLowSpdInfoMsgs()
+        flags = [
+            getattr(info0, f'motor_{i}').foc_status.driver_enable_status
+            for i in range(1, 7)
+        ]
+        self.get_logger().info(f'Initial ctrl_mode={st.ctrl_mode}, enabled={flags}')
+
+        # SAFETY: Never send MotionCtrl_1 when arm is already in CAN_CTRL with motors enabled!
+        # Sending MotionCtrl_1(0x02, 0, 0) in CAN_CTRL drops motors to STANDBY/disabled.
         if int(st.ctrl_mode) == 2:
             self.piper.MotionCtrl_1(0x02, 0x00, 0x02)
             time.sleep(0.8)
-        self.piper.MotionCtrl_1(0x02, 0x00, 0x00)
-        time.sleep(0.3)
 
-        # Require 2 consecutive confirmations that all 6 motor drivers are enabled
-        ok_count = 0
-        flags = [False] * 6
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < 8.0:
-            self.piper.EnablePiper()
-            time.sleep(0.2)
-            info = self.piper.GetArmLowSpdInfoMsgs()
-            flags = [
-                getattr(info, f'motor_{i}').foc_status.driver_enable_status
-                for i in range(1, 7)
-            ]
-            if all(flags):
-                ok_count += 1
-                if ok_count >= 2:
-                    break
-            else:
-                ok_count = 0
+        if not all(flags):
+            ok_count = 0
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 8.0:
+                self.piper.EnablePiper()
+                time.sleep(0.2)
+                info = self.piper.GetArmLowSpdInfoMsgs()
+                flags = [
+                    getattr(info, f'motor_{i}').foc_status.driver_enable_status
+                    for i in range(1, 7)
+                ]
+                if all(flags):
+                    ok_count += 1
+                    if ok_count >= 2:
+                        break
+                else:
+                    ok_count = 0
 
         self.get_logger().info(
             f'All 6 motors enabled={all(flags)}, flags={flags}, '
