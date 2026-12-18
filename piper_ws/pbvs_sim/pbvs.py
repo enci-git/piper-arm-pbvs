@@ -25,6 +25,7 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from geometry_msgs.msg import PoseStamped
 from tf2_ros import Buffer, TransformException, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+import board_pose
 from detector import Detector
 from piper_pbvs_ctrl.tracking import (
     fit_motion, joint_velocity, limit_norm, observe, periodic_motion, rotation_count, tracking_twist,
@@ -52,67 +53,8 @@ def pose_msg(position, rotation, header, frame):
     return msg
 
 
-def refine_corners(image, detection):
-    """Find marker centers in the YOLO crop and associate them with its landmarks."""
-    h, w = image.shape[:2]
-    left, top, right, bottom = detection.box
-    padding = max(12., .25 * max(right - left, bottom - top))
-    x0, x1 = max(0, int(left - padding)), min(w, int(right + padding) + 1)
-    y0, y1 = max(0, int(top - padding)), min(h, int(bottom + padding) + 1)
-    if x1 <= x0 or y1 <= y0:
-        return None
-    crop = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV).astype(np.int16)
-    refined = []
-    for landmark, hue in zip(detection.corners, [0, 60, 109, 30]):
-        dh = np.abs(crop[..., 0] - hue)
-        mask = (np.minimum(dh, 180 - dh) <= 15) & (crop[..., 1] > 100) & (crop[..., 2] > 80)
-        _, _, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-        candidates = centers[1:][stats[1:, cv2.CC_STAT_AREA] >= 12] + [x0, y0]
-        if not len(candidates):
-            return None
-        nearest = candidates[np.argmin(np.linalg.norm(candidates - landmark, axis=1))]
-        if np.linalg.norm(nearest - landmark) > max(40., .65 * max(right - left, bottom - top)):
-            return None
-        refined.append(nearest)
-    return np.array(refined, dtype=np.float64)
-
-
 def estimate_pose(keypoints, camera_matrix, distortion, previous):
-    if not cv2.isContourConvex(keypoints.astype(np.float32)) or abs(cv2.contourArea(keypoints.astype(np.float32))) < 150:
-        return None
-    found, rotations, translations, _ = cv2.solvePnPGeneric(
-        POINTS, keypoints, camera_matrix, distortion, flags=cv2.SOLVEPNP_IPPE)
-    # IPPE may return two NaN solutions for a fronto-parallel board.
-    if not found or not any(np.isfinite(r).all() and np.isfinite(t).all()
-                            for r, t in zip(rotations, translations)):
-        ok, r, t = cv2.solvePnP(POINTS, keypoints, camera_matrix, distortion,
-                                flags=cv2.SOLVEPNP_ITERATIVE)
-        if not ok:
-            return None
-        rotations, translations = (r,), (t,)
-    solutions = []
-    for rvec, tvec in zip(rotations, translations):
-        if not np.isfinite(rvec).all() or not np.isfinite(tvec).all():
-            continue
-        rvec, tvec = cv2.solvePnPRefineLM(POINTS, keypoints, camera_matrix, distortion, rvec, tvec)
-        if not np.isfinite(rvec).all() or not np.isfinite(tvec).all():
-            continue
-        rotation = Rotation.from_rotvec(rvec.ravel())
-        position = tvec.ravel()
-        if np.any((rotation.apply(POINTS) + position)[:, 2] <= 0):
-            continue
-        if rotation.apply([0, 0, 1])[2] < .35:
-            continue
-        projected, _ = cv2.projectPoints(POINTS, rvec, tvec, camera_matrix, distortion)
-        residual = np.sqrt(np.mean(np.sum((projected.reshape(-1, 2) - keypoints) ** 2, axis=1)))
-        if not np.isfinite(residual) or residual > 3.0:
-            continue
-        continuity = 0. if previous is None else .55 * (previous.inv() * rotation).magnitude()
-        solutions.append((residual + continuity, position, rotation, residual))
-    if not solutions:
-        return None
-    _, position, rotation, residual = min(solutions, key=lambda entry: entry[0])
-    return position, rotation, residual
+    return board_pose.estimate_pose(keypoints, camera_matrix, distortion, previous, POINTS)
 
 
 class PanelFilter:
@@ -376,7 +318,7 @@ class Servo(Node):
 
         if detection is None or detection.corners.shape != (4, 2):
             return missing('no_detection')
-        refined = refine_corners(image, detection)
+        refined = board_pose.refine_corners(image, detection)
         if refined is None:
             return missing('corner_refinement')
         try:

@@ -59,5 +59,5 @@ class SceneTests(unittest.TestCase):
         np.testing.assert_allclose(body[:3, 2], [0, 0, 1], atol=1e-9)
         self.assertAlmostEqual(pose(wrist + "[@name='d435_backplate']")[1, 3], 0)
         camera = pose("joint[@name='pbvs_camera_mount']") @ pose("joint[@name='pbvs_camera_optical']")
-        calib = Path(__file__).resolve().parents[2] / "handeye_ws/calibrations/piper_d435_eih.calib"
+        calib = Path(__file__).with_name("sim_mount.calib")
         np.testing.assert_allclose(camera, alignment_camera(calib), atol=1e-10)

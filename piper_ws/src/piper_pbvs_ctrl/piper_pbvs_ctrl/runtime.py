@@ -5,6 +5,7 @@ import json
 import hashlib
 import multiprocessing
 import os
+import sys
 from pathlib import Path
 import time
 import yaml
@@ -22,23 +23,133 @@ D435_PATH = '~/.ros2/easy_handeye2/calibrations/piper_d435_eih.calib'
 D435_SHA256 = 'd1ec9f8483a19459b315523f95de8a13347287a635729d5e680ace3a2156b52d'
 
 
+# D435 PARK result already expressed in the colour optical frame. A known
+# digest identifies the input only. Control still requires a matching site.
+PARK_SHA256 = 'd2233e89f731219209c4b4750697aa757b57689a1f38720f806b858dd7b38d1a'
+
+
 def calibration(path):
     check(path and Path(path).expanduser().is_file(), 'explicit calibration required')
     m, source = load_flange_from_camera(path)
     check(source != 'parameter_fallback', 'calibration fallback denied')
-    print('Calibration:', source, flush=True)
+    print('Calibration:', source, file=sys.stderr, flush=True)
     return transform(m)
 
 
-def alignment_camera(path, approved=None):
+def alignment_camera(path, approved=None, *, expected=D435_SHA256):
     path = Path(path).expanduser()
-    check(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == D435_SHA256,
-          'expected original piper_d435_eih.calib')
+    check(path.is_file(), f'missing calibration: {path}')
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    check(digest in (D435_SHA256, PARK_SHA256) and digest == expected,
+          f'calibration SHA256 mismatch: {path} actual={digest} expected={expected}')
     matrix = calibration(str(path))
     if approved is not None:
         check(np.allclose(matrix, transform(approved), rtol=0, atol=1e-9),
               'site calibration differs from piper_d435_eih')
     return matrix
+
+
+def shadow_camera(path):
+    path = Path(path).expanduser()
+    check(path.is_file(), f'missing calibration: {path}')
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return alignment_camera(path, expected=digest)
+
+
+def control_camera(site, path):
+    expected = site.get('calibration_sha256', D435_SHA256)
+    return alignment_camera(path, site['flange_from_optical'], expected=expected)
+
+
+def read_settings(path):
+    path = Path(path).expanduser()
+    cfg = yaml.safe_load(path.read_text())
+    check(isinstance(cfg, dict), f'invalid settings file: {path}')
+    return settings(cfg)
+
+
+def check_latch_directory(latch):
+    directory = latch.parent
+    check(directory.is_dir() and not directory.is_symlink()
+          and os.access(directory, os.W_OK | os.X_OK),
+          f'missing or unwritable latch directory: {directory}')
+
+
+def check_draft(site, path):
+    """Validate a draft without loading it as an authorization."""
+    from .safety.permit import validate
+
+    def missing(obj, prefix=''):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                yield from missing(value, prefix + str(key) + '.')
+        elif obj is None:
+            yield prefix.rstrip('.')
+
+    check(isinstance(site, dict), 'expected site mapping')
+    fields = list(missing(site))
+    check(not fields, 'unset: ' + ', '.join(fields))
+    validate(site)
+    if site['settings'].get('controller') == 'alignment':
+        control_camera(site, path)
+
+
+def preflight(path, joints=None, config=None, draft=None):
+    """Offline diagnostics only. No SDK, CAN or ROS node."""
+    from .kinematics import PiperKinematics
+    from .safety.permit import validate
+    from .safety.supervisor import SafetySupervisor
+    from .shadow import kinematics
+    from .hardware_backend.owner import LATCH
+    from importlib.metadata import version, PackageNotFoundError
+    report = {'offline_only': True, 'motion_authorized': False, 'joints_supplied': joints is not None}
+    errors = (ValueError, TypeError, KeyError, OSError, yaml.YAMLError)
+    try:
+        check_latch_directory(LATCH)
+        report['stop_latched'] = os.path.lexists(LATCH)
+    except errors as exc:
+        report['latch_error'] = str(exc)
+    try:
+        report['piper_sdk'] = version('piper_sdk')
+        check(report['piper_sdk'] == '0.6.2', 'expected piper_sdk 0.6.2')
+        report['python_can'] = version('python-can')
+    except (PackageNotFoundError, ValueError) as exc:
+        report['dependency_error'] = str(exc)
+    if config is not None:
+        try:
+            cfg = read_settings(config)
+            report['shadow_config'] = str(Path(config).expanduser().resolve())
+            report['shadow_settings'] = cfg
+        except errors as exc:
+            report['shadow_error'] = str(exc)
+    if draft is not None:
+        try:
+            check_draft(yaml.safe_load(Path(draft).expanduser().read_text()), path)
+            report['draft_validation'] = 'structure and calibration only'
+        except errors as exc:
+            report['draft_error'] = str(exc)
+    try:
+        camera = shadow_camera(path)
+        report['calibration_sha256'] = hashlib.sha256(Path(path).expanduser().read_bytes()).hexdigest()
+        report['optical_translation_m'] = camera[:3, 3].tolist()
+    except (ValueError, OSError) as exc:
+        report['calibration_error'] = str(exc)
+    try:
+        site, _ = site_policy()
+        report['control_settings'] = site['settings']
+        if site['settings'].get('controller') == 'alignment':
+            control_camera(site, path)
+        if joints is not None:
+            guard = SafetySupervisor(validate(site), kinematics(site['settings']))
+            guard.inside(np.asarray(joints, dtype=float))
+    except errors as exc:
+        report['site_error'] = str(exc)
+    if joints is not None:
+        try:
+            report['planning_issues'] = PiperKinematics().planning_issues(joints)
+        except ValueError as exc:
+            report['joint_error'] = str(exc)
+    return report
 
 
 def observer(node, args, cfg, camera, stack, link=None, speed=None):
@@ -52,6 +163,7 @@ def observer(node, args, cfg, camera, stack, link=None, speed=None):
     sink = None
     if args.mode == 'shadow':
         file = Path(args.output).expanduser()
+        node.get_logger().info('Shadow settings: ' + json.dumps(cfg, sort_keys=True))
         sink = ShadowBackend(stack.enter_context(file.open('x', buffering=1)))
         node.get_logger().info(f'Shadow only: {file.resolve()}')
     obs = None
@@ -59,15 +171,15 @@ def observer(node, args, cfg, camera, stack, link=None, speed=None):
     count = 0
     offset = time.time()-time.monotonic()
 
-    def clear(reason):
+    def clear(reason, **details):
         nonlocal obs, planner
         obs = None
         if active and count:
             raise RuntimeError(str(reason))
         if planner:
             planner.ctrl.reset()
-            planner.obs = planner.last = None
-        status.publish(String(data=json.dumps({'state':'WAITING', 'reason':str(reason)})))
+            planner.obs = planner.last = planner.goal = None
+        status.publish(String(data=json.dumps({'state':'WAITING', 'reason':str(reason), **details})))
 
     def vision(msg):
         nonlocal obs
@@ -106,6 +218,17 @@ def observer(node, args, cfg, camera, stack, link=None, speed=None):
             q = monitor.latest(wall)
             record = dict(state='READONLY', q_rad=q.tolist(), stamp=monitor.history[-1][0],
                           image_age_s=wall-obs.stamp if obs else None)
+            if planner and planner.alignment:
+                issues = planner.kin.planning_issues(q)
+                if issues:
+                    # Do not integrate references or retain stale targets while waiting.
+                    outside = any(issue['kind'] == 'model' for issue in issues)
+                    reason = 'outside model limits' if outside else 'outside planning margin'
+                    if active:
+                        raise RuntimeError(f'{reason}: {issues}')
+                    clear(reason, joints=issues, q_rad=q.tolist(),
+                          tcp=planner.kin.forward_kinematics(q).t_base_tool[:3, 3].tolist())
+                    return
             if planner:
                 check(obs is not None, 'waiting for valid observation')
                 ref = planner.step(wall, mono, obs, speed)
@@ -177,25 +300,60 @@ def main():
     from rclpy.utilities import remove_ros_args
     from ament_index_python.packages import get_package_share_directory
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['readonly','shadow','control','reset','receive'])
+    parser.add_argument('mode', choices=['preflight','readonly','shadow','control','reset','receive'])
     parser.add_argument('--calibration', default=D435_PATH)
     parser.add_argument('--channel')
-    parser.add_argument('--config', default=str(Path(get_package_share_directory('piper_pbvs_ctrl')) /
-                                               'config/shadow.yaml'))
-    parser.add_argument('--output', default=f'shadow-{time.time_ns()}.jsonl')
+    parser.add_argument('--joints-rad', type=float, nargs=6)
+    parser.add_argument('--site-draft', help='preflight only, never used for control')
+    parser.add_argument('--config', help='shadow and observation settings YAML')
+    parser.add_argument('--output', help='shadow JSONL output path')
     args = parser.parse_args(remove_ros_args()[1:])
+    if args.config and args.mode in ('control', 'reset'):
+        parser.error('control/reset use only /etc/piper-pbvs/site.yaml, not --config')
+    if (args.joints_rad is not None or args.site_draft) and args.mode != 'preflight':
+        parser.error('--joints-rad and --site-draft are for offline preflight only')
+    if args.mode == 'receive' and not args.channel:
+        parser.error('receive requires --channel')
+    if args.channel and args.mode != 'receive':
+        parser.error('--channel applies only to receive')
+    if args.output and args.mode != 'shadow':
+        parser.error('--output applies only to shadow')
+    args.output = args.output or f'shadow-{time.time_ns()}.jsonl'
+    args.config = args.config or str(Path(get_package_share_directory('piper_pbvs_ctrl')) /
+                                     'config/shadow.yaml')
+    if args.mode == 'preflight':
+        report = preflight(args.calibration, args.joints_rad, args.config, args.site_draft)
+        print(json.dumps(report, indent=2))
+        return int(bool(report.get('planning_issues') or report.get('stop_latched')
+                        or any(key.endswith('_error') for key in report)))
     check(os.environ.get('ROS_DOMAIN_ID') == '76' and os.environ.get('ROS_LOCALHOST_ONLY') == '1',
           'require dedicated local domain 76')
     camera = link = speed = None
     with ExitStack() as stack:
+        if args.mode != 'reset':
+            rclpy.init()
+            stack.callback(rclpy.try_shutdown)
+            node = rclpy.create_node('pbvs_'+args.mode)
+            stack.callback(node.destroy_node)
+            check(not node.get_parameter('use_sim_time').value, 'sim time forbidden')
         if args.mode in ('control','reset'):
-            from .hardware_backend.owner import owner
+            from .hardware_backend.owner import owner, LATCH
             site, digest = site_policy()
-            confirm(site, args.mode.upper())
             cfg = site['settings']
             camera, speed = transform(site['flange_from_optical']), site['speed_percent']
             if args.mode == 'control' and cfg.get('controller') == 'alignment':
-                camera = alignment_camera(args.calibration, camera)
+                camera = control_camera(site, args.calibration)
+            check_latch_directory(LATCH)
+            check(os.path.lexists(LATCH) == (args.mode == 'reset'),
+                  'stop latch present' if args.mode == 'control' else 'nothing to reset')
+            if args.mode == 'control':
+                # Complete DDS discovery before creating a hardware owner or a latch.
+                end = time.monotonic() + 3
+                while node.count_publishers('/vision/quality') == 0 and time.monotonic() < end:
+                    rclpy.spin_once(node, timeout_sec=.05)
+                check(node.count_publishers('/vision/quality') == 1, 'expected one /vision/quality publisher')
+                print('Approved control settings:', json.dumps(cfg, sort_keys=True), flush=True)
+            confirm(site, args.mode.upper())
             ctx = multiprocessing.get_context('spawn')
             link, child = ctx.Pipe()
             proc = ctx.Process(target=owner, args=(child, digest, time.monotonic()+10,
@@ -216,18 +374,14 @@ def main():
             stack.callback(shutdown)
             if args.mode == 'reset':
                 return
-            check(link.poll(site['limits']['stop_timeout']+5) and link.recv() == ('ready',),
-                  'owner unavailable')
+            check(link.poll(site['limits']['stop_timeout']+5), 'owner timeout')
+            reply = link.recv()
+            check(reply == ('ready',), f'owner unavailable: {reply}')
         else:
-            cfg = settings(yaml.safe_load(Path(args.config).read_text()))
+            cfg = read_settings(args.config)
             if args.mode == 'shadow':
-                loader = alignment_camera if cfg.get('controller') == 'alignment' else calibration
+                loader = shadow_camera if cfg.get('controller') == 'alignment' else calibration
                 camera = loader(args.calibration)
-        rclpy.init()
-        stack.callback(rclpy.try_shutdown)
-        node = rclpy.create_node('pbvs_'+args.mode)
-        stack.callback(node.destroy_node)
-        check(not node.get_parameter('use_sim_time').value, 'sim time forbidden')
         if args.mode == 'receive':
             passive(node, args, cfg, stack)
         else:

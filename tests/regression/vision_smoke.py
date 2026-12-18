@@ -15,6 +15,7 @@ model = ws/'runtime/vision/best.onnx'
 original = ws/'pbvs_sim'
 assert model.read_bytes() == (original/'runs/target_pretrained/weights/best.onnx').read_bytes()
 assert (model.parent/'detector.py').read_bytes() == (original/'detector.py').read_bytes()
+assert (model.parent/'board_pose.py').read_bytes() == (original/'board_pose.py').read_bytes()
 spec = importlib.util.spec_from_file_location('old_detector',original/'detector.py')
 old = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(old)

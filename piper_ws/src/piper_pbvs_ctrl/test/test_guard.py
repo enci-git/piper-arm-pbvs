@@ -265,3 +265,36 @@ def test_owner_lifecycle(monkeypatch):
     arm.JointCtrl.assert_called_once()
     arm.EmergencyStop.assert_called_once_with(1)
     assert guard.state == 'FAULT'
+
+
+def test_alignment_owner_rejects_boundary_before_ready(monkeypatch):
+    from piper_pbvs_ctrl.hardware_backend import owner
+    guard = SafetySupervisor(LIMITS, PiperKinematics())
+    guard.feedback(1., 1., (0.,)*6)
+    guard.feedback(1.1, 1.1, (0.,)*6)
+    arm, line = Mock(), Mock()
+    monkeypatch.setattr(owner, 'standstill', lambda *args: True)
+    owner.serve(line, arm, Mock(), {'settings': {'controller': 'alignment'}}, guard, lambda: True)
+    result, issues = line.send.call_args.args[0]
+    assert result == 'initial_pose_blocked'
+    assert [x['joint'] for x in issues] == ['joint2', 'joint3']
+    assert guard.state == 'DISABLED'
+    assert not arm.mock_calls
+
+
+def test_locked_frame_snapshot_rejects_future(monkeypatch):
+    from piper_pbvs_ctrl import state_monitor
+    cache = FrameCache()
+    def now():
+        assert cache.lock.locked()
+        return 2.
+    monkeypatch.setattr(state_monitor.time, 'time', now)
+    for stamp in (1.99, 2.01):
+        for key in cache.PAIRS:
+            cache.receive(SimpleNamespace(arbitration_id=key, timestamp=stamp, is_error_frame=False,
+                                        is_extended_id=False, is_remote_frame=False, data=bytes(8)))
+        if stamp < 2:
+            assert cache.sample(None, .1, .01)[0] == stamp
+        else:
+            with pytest.raises(ValueError, match='future'):
+                cache.sample(None, .1, .01)

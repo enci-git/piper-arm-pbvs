@@ -48,8 +48,10 @@ class Alignment:
         return goal
 
     def command(self, q, wall, dt):
-        check(np.all(q >= self.kin.safe_lower) and np.all(q <= self.kin.safe_upper),
-              'outside planning margin')
+        issues = self.kin.planning_issues(q)
+        if issues:
+            self.reset()
+            raise ValueError(f'outside planning margin: {issues}')
         cfg = self.settings['pbvs']
         fk = self.kin.forward_kinematics(q)
         tcp = fk.t_base_tool

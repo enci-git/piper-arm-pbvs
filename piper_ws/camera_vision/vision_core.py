@@ -21,7 +21,11 @@ class TargetEstimator:
             self.points[:, :2] -= self.points[:, :2].mean(axis=0)
         else:
             from pathlib import Path
+            import board_pose
             from detector import Detector
+            self.geometry = board_pose
+            self.last_rotation = None
+            self.last_stamp = None
             import os
             import hashlib
             root = os.environ.get('PIPER_VISION_ROOT')
@@ -35,8 +39,8 @@ class TargetEstimator:
                 self.points = np.array([[-w, -h, 0], [w, -h, 0], [w, h, 0], [-w, h, 0]]) / 2000
 
     def corners(self, image):
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         if self.board:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             small = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
             found, points = cv2.findChessboardCornersSB(small, self.board, cv2.CALIB_CB_NORMALIZE_IMAGE)
             if not found:
@@ -56,35 +60,25 @@ class TargetEstimator:
         detection = self.detector.predict(image)
         if detection is None:
             return None, ''
-        left, top, right, bottom = detection.box
-        h, w = image.shape[:2]
-        x0, x1 = max(0, int(left) - 10), min(w, int(right) + 10)
-        y0, y1 = max(0, int(top) - 10), min(h, int(bottom) + 10)
-        if x1 <= x0 or y1 <= y0:
-            return None, detection.confidence
-        hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
-        hue, sat, val = cv2.split(hsv)
-        masks = [(hue < 12) | (hue > 165), (hue >= 45) & (hue < 95),
-                 (hue >= 95) & (hue < 135), (hue >= 15) & (hue < 43)]
-        points = []
-        for mask, landmark in zip(masks, detection.corners):
-            _, _, stats, centers = cv2.connectedComponentsWithStats((mask & (sat > 60) & (val > 50)).astype(np.uint8))
-            candidates = centers[1:][stats[1:, cv2.CC_STAT_AREA] >= 15] + [x0, y0]
-            if not len(candidates):
-                return None, detection.confidence
-            points.append(candidates[np.argmin(np.linalg.norm(candidates - landmark, axis=1))])
-        points = np.asarray(points, dtype=float)
-        return (points if cv2.isContourConvex(points.astype(np.float32)) else None), detection.confidence
+        return self.geometry.refine_corners(image, detection, printed=True), detection.confidence
 
-    def measure(self, image, depth=None, encoding='', sync_dt_ms=None, driver=None):
+    def measure(self, image, depth=None, encoding='', sync_dt_ms=None, driver=None, stamp=None):
         started = time.monotonic()
         if (image.shape[1], image.shape[0]) != (self.calibration['width'], self.calibration['height']):
             raise ValueError('Image size does not match the supplied calibration')
         result = dict(status='no_detection', confidence='', depth_status='no_pair',
                       sync_dt_ms=sync_dt_ms if sync_dt_ms is not None else '')
+        if not self.board:
+            stamp = started if stamp is None else stamp
+            if self.last_stamp is None or not 0 < stamp - self.last_stamp <= .15:
+                self.last_rotation = None
         points, confidence = self.corners(image)
         result['confidence'] = confidence
         if points is None:
+            if not self.board:
+                self.last_rotation = None
+                if confidence != '':
+                    result['status'] = 'corner_refinement'
             result['processing_ms'] = (time.monotonic() - started) * 1000
             return result, image
         preview = image.copy()
@@ -93,18 +87,31 @@ class TargetEstimator:
         if self.points is None:
             result['status'] = 'dimensions_required'
             return result, preview
-        try:
-            ok, rvec, tvec = cv2.solvePnP(self.points, points, self.K, self.D)
-        except cv2.error:
-            ok = False
         result['status'] = 'pnp_rejected'
-        if not ok or tvec[2, 0] <= 0:
+        try:
+            if self.board:
+                ok, rvec, tvec = cv2.solvePnP(self.points, points, self.K, self.D)
+                if not ok or tvec[2, 0] <= 0:
+                    return result, preview
+                projected, _ = cv2.projectPoints(self.points, rvec, tvec, self.K, self.D)
+                error = np.sqrt(np.mean(np.sum((projected.reshape(-1, 2) - points) ** 2, axis=1)))
+                result['reprojection_px'] = float(error)
+            else:
+                previous, self.last_rotation = self.last_rotation, None
+                pose = self.geometry.estimate_pose(points, self.K, self.D, previous, self.points,
+                                                   diagnostics=result)
+                if pose is None:
+                    return result, preview
+                xyz, rotation, error = pose
+                result['reprojection_px'] = float(error)
+                tvec = xyz.reshape(3, 1)
+                rvec = rotation.as_rotvec().reshape(3, 1)
+        except cv2.error:
             return result, preview
-        projected, _ = cv2.projectPoints(self.points, rvec, tvec, self.K, self.D)
-        error = np.sqrt(np.mean(np.sum((projected.reshape(-1, 2) - points) ** 2, axis=1)))
-        result['reprojection_px'] = float(error)
-        if error >= 3:
+        if not np.isfinite(error) or error >= 3:
             return result, preview
+        if not self.board:
+            self.last_rotation, self.last_stamp = rotation, stamp
         result['status'] = 'valid'
         result.update(zip(('x_m', 'y_m', 'z_m'), tvec.ravel().tolist()))
         rotation = Rotation.from_rotvec(rvec.ravel())

@@ -3,7 +3,9 @@ channel: null
 serial: null
 firmware: null
 expires_unix: null
-# piper_d435_eih.calib plus the existing camera_link to optical transform.
+# Historical camera_link example. Verify BOTH digest and optical transform at site.
+# A calibration already in camera_color_optical_frame needs no additional transform.
+calibration_sha256: d1ec9f8483a19459b315523f95de8a13347287a635729d5e680ace3a2156b52d
 flange_from_optical:
   - [0.04607591168978985, 0.998611161685401, -0.025549131478154158, -0.06081451475895741]
   - [-0.9986631608769865, 0.04664802400106233, 0.02226775615058857, 0.03107296189259156]
@@ -25,7 +27,7 @@ settings:
   tcp_m: null
   tcp_rpy: null
   joint_scale: null
-  standoff_m: null
+  standoff_m: 0.29  # TCP to board along its normal, subject to site acceptance
   pbvs:
     kp_pos: null
     kp_rot: null

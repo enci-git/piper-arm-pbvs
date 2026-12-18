@@ -18,10 +18,10 @@ def standstill(cache, guard, cfg, control=False):
     end = time.monotonic()+guard.limits.stop_timeout
     guard.last_sample = guard.still_since = None
     while time.monotonic() < end:
-        wall, mono = time.time(), time.monotonic()
-        result = cache.sample(wall, cfg['joint_age'], cfg['pair_skew'], control)
+        result = cache.sample(None, cfg['joint_age'], cfg['pair_skew'], control)
         if result:
             stamp, q = result
+            wall, mono = time.time(), time.monotonic()
             guard.feedback(mono, mono-(wall-stamp), q)
             if guard.stopped(mono):
                 return True
@@ -44,6 +44,11 @@ def serve(line, arm, cache, site, guard, permit, clock=time.monotonic):
     backend = PiperHardwareBackend(arm, guard, clock)
     try:
         check(standstill(cache, guard, cfg, True), 'initial standstill unconfirmed')
+        if cfg.get('controller') == 'alignment':
+            issues = guard.kin.planning_issues(guard.last_sample[1])
+            if issues:
+                line.send(('initial_pose_blocked', issues))
+                return
         line.send(('ready',))
         start = clock()
         while True:
@@ -55,9 +60,10 @@ def serve(line, arm, cache, site, guard, permit, clock=time.monotonic):
                 guard.watchdog(now)
             else:
                 check(now-start < 10, 'no validated observation within start window')
-            result = cache.sample(wall, cfg['joint_age'], cfg['pair_skew'], True)
+            result = cache.sample(None, cfg['joint_age'], cfg['pair_skew'], True)
             if result:
                 stamp, q = result
+                wall, now = time.time(), clock()
                 guard.feedback(now, now-(wall-stamp), q)
             if guard.state == 'ACTIVE':
                 check(guard.last_sample is not None, 'no measured joints')

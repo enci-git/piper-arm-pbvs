@@ -19,9 +19,7 @@ cp "$root/scripts/env.sh" "$out/scripts/"
 ln -s "$PIPER_WS_DIR/runtime/install" "$out/piper_ws/install"
 ln -s "$PIPER_WS_DIR/piper_control" "$out/piper_ws/piper_control"
 cd "$out/piper_ws/pbvs_sim"
-mkdir -p "$out/handeye_ws/calibrations"
-cp "$root/handeye_ws/calibrations/piper_d435_eih.calib" "$out/handeye_ws/calibrations/"
-cp "$s"/{scene.py,detector.py,vision_sim.launch.py,sim_env.sh,target_motion.py,target_panel.py,evaluate.py,run_trial.sh,panel_transport.xml,fine_clock.yaml} .
+cp "$s"/{scene.py,sim_mount.calib,board_pose.py,detector.py,vision_sim.launch.py,sim_env.sh,target_motion.py,target_panel.py,evaluate.py,run_trial.sh,panel_transport.xml,fine_clock.yaml} .
 cp "$s/pbvs.py" optimized.py
 cp "$root/scripts/gazebo_servo.py" pbvs.py
 for d in assets runs runtime .venv; do ln -s "$s/$d" "$d"; done

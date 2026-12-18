@@ -11,7 +11,7 @@ from piper_pbvs_ctrl.shadow import Planner
 from piper_pbvs_ctrl.vision.observation import Observation
 
 ROOT = Path(__file__).resolve().parents[1]
-CAL = ROOT.parents[2]/'handeye_ws/calibrations/piper_d435_eih.calib'
+CAL = ROOT.parents[1]/'pbvs_sim/sim_mount.calib'
 Q = np.array([.25, 1.3, -1.4, .05, .6, -.05])
 
 
@@ -68,7 +68,7 @@ def test_closed_loop():
         board[:3, :3] = optical[:3, :3] @ R.from_euler(
             'xyz'[i//10], (-1)**i*(11+i%5), degrees=True).as_matrix()
         goal = start.t_base_tool[:3, 3] + [.005*np.sin(i), .012*(-1)**i, .004*np.cos(i)]
-        board[:3, 3] = goal + .15*board[:3, 2]
+        board[:3, 3] = goal + .29*board[:3, 2]
         desired = board[:3, :3] @ optical[:3, :3].T @ start.t_base_tool[:3, :3]
         tail = []
         for j in range(180):
@@ -109,7 +109,7 @@ def test_slow_tracking_with_capture_latency():
         if j % 2 == 0:
             stamp = t-.02
             goal = base.t_base_tool[:3, 3] + [0., .02*np.sin(1.75*(stamp-1)), 0.]
-            board[:3, 3] = goal + .15*board[:3, 2]
+            board[:3, 3] = goal + .29*board[:3, 2]
             local = np.linalg.inv(fk(plan.monitor.at(stamp)).t_base_flange @ camera) @ board
             obs = Observation(stamp, (*local[:3, 3], *R.from_matrix(local[:3, :3]).as_quat()))
         ref = plan.step(t, t, obs)
@@ -119,3 +119,62 @@ def test_slow_tracking_with_capture_latency():
             errors.append(1000*np.linalg.norm(fk(q).t_base_tool[:3, 3]-truth))
     print('35 mm/s synthetic mean, max mm', np.mean(errors), max(errors))
     assert len(errors) == 298 and max(errors) < 5
+
+
+def test_zero_is_inside_model_but_not_planning_margin():
+    plan = planner()
+    zero = np.zeros(6)
+    issues = plan.kin.planning_issues(zero)
+    assert [i['joint'] for i in issues] == ['joint2', 'joint3']
+    assert all(i['kind'] == 'margin' for i in issues)
+    assert plan.kin.planning_issues(Q) == []
+    assert plan.kin.planning_issues(Q * 10)[0]['kind'] == 'model'
+    with pytest.raises(ValueError, match='joint2.*joint3'):
+        plan.ctrl.command(zero, 1., .02)
+    assert plan.ctrl.motion is None
+    with pytest.raises(ValueError):
+        plan.kin.planning_issues([float('nan')]*6)
+
+
+def test_preflight_is_offline_and_never_authorizes(monkeypatch):
+    from piper_pbvs_ctrl import runtime
+
+    def missing():
+        raise FileNotFoundError('site.yaml')
+
+    monkeypatch.setattr(runtime, 'site_policy', missing)
+    report = runtime.preflight(CAL, [0.]*6)
+    assert report['site_error'] == 'site.yaml' and not report['motion_authorized']
+    assert len(report['planning_issues']) == 2
+    assert 'calibration_error' not in report
+    with pytest.raises(ValueError, match='SHA256'):
+        runtime.control_camera(dict(config('site.template.yaml'), calibration_sha256='0'*64), CAL)
+
+
+def test_preflight_draft_never_grants_permission(tmp_path, monkeypatch):
+    from piper_pbvs_ctrl import runtime
+    from piper_pbvs_ctrl.hardware_backend import owner
+    monkeypatch.setattr(owner, 'LATCH', tmp_path/'missing'/'stop.lock')
+    monkeypatch.setattr(runtime, 'site_policy', lambda: (_ for _ in ()).throw(FileNotFoundError('no site')))
+    custom = config('shadow.yaml')
+    custom['standoff_m'] = .281
+    path = tmp_path/'custom.yaml'
+    path.write_text(yaml.safe_dump(custom))
+    result = runtime.preflight(CAL, config=path, draft=ROOT/'config/site.template.yaml')
+    assert result['shadow_settings']['standoff_m'] == .281
+    assert 'settings.tcp_m' in result['draft_error'] and 'limits.velocity' in result['draft_error']
+    assert result['site_error'] == 'no site' and 'latch_error' in result
+    assert not result['motion_authorized']
+    custom['standoff_m'] = -1.
+    path.write_text(yaml.safe_dump(custom))
+    assert 'shadow_error' in runtime.preflight(CAL, config=path)
+
+
+def test_latched_state_is_visible_offline(tmp_path, monkeypatch):
+    from piper_pbvs_ctrl import runtime
+    from piper_pbvs_ctrl.hardware_backend import owner
+    latch = tmp_path/'stop.lock'
+    latch.touch()
+    monkeypatch.setattr(owner, 'LATCH', latch)
+    assert runtime.preflight(CAL)['stop_latched']
+    assert latch.is_file()

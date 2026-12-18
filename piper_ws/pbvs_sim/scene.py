@@ -83,7 +83,7 @@ def generate(directory):
     from piper_pbvs_ctrl.runtime import alignment_camera
 
     # The loader already returns link6 <- colour optical. Gazebo looks along +X.
-    calib = Path(__file__).resolve().parents[2] / "handeye_ws/calibrations/piper_d435_eih.calib"
+    calib = Path(__file__).with_name("sim_mount.calib")
     optical = alignment_camera(calib)
     mount_local = optical[:3, 3]
     relative = Rotation.from_matrix(optical[:3, :3])

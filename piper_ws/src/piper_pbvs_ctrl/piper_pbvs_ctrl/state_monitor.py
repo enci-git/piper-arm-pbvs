@@ -3,6 +3,7 @@ from collections import deque
 from threading import Lock
 import math
 import struct
+import time
 import numpy as np
 from .robot_interface import NAMES, vector, check, finite
 from .safety.supervisor import fresh
@@ -60,6 +61,9 @@ class FrameCache:
 
     def sample(self, wall, age, skew, control=False):
         with self.lock:
+            # A frame may arrive between the caller reading the clock and taking this lock.
+            if wall is None:
+                wall = time.time()
             check(not self.error, 'invalid CAN feedback')
             needed = self.PAIRS + (self.STATUS if control else ())
             if not all(k in self.frames for k in needed):

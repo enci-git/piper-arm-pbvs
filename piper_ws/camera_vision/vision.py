@@ -52,7 +52,7 @@ class Recorder:
     def __init__(self, args, calibration):
         name = args.label or time.strftime('%Y%m%d-%H%M%S')
         self.directory = Path('records') / name
-        self.directory.mkdir(exist_ok=False)
+        self.directory.mkdir(parents=True, exist_ok=False)
         self.file = (self.directory / 'measurements.csv').open('w', newline='', buffering=1)
         self.writer = csv.DictWriter(self.file, fieldnames=FIELDS, extrasaction='ignore')
         self.writer.writeheader()
@@ -117,7 +117,7 @@ def offline_rgb(args, estimator, recorder):
             image = bridge.imgmsg_to_cv2(rgb, 'bgr8')
             z = bridge.imgmsg_to_cv2(depth, 'passthrough') if depth is not None else None
             measured, preview = estimator.measure(image, z, depth.encoding if depth is not None else '',
-                                                  0. if depth is not None else None, driver)
+                                                  0. if depth is not None else None, driver, stamp=t)
             current = state.update(t, measured['status'] == 'valid')
             measured.update(wall=time.monotonic(), stamp=t, source='rosbag_all_rgb', state=current)
             recorder.save(measured, preview)
@@ -177,7 +177,7 @@ def offline(args, estimator, recorder):
                 image[:] = 0
                 diagnostics['masked'] += 1
             measured, preview = estimator.measure(image, bridge.imgmsg_to_cv2(depth, 'passthrough'),
-                                                   depth.encoding, delta * 1000, driver)
+                                                   depth.encoding, delta * 1000, driver, stamp=t)
             measured.update(wall=time.monotonic(), stamp=t, source=recorder.metadata['source'],
                             state=state.update(t, measured['status'] == 'valid'))
             recorder.save(measured, preview)
@@ -191,17 +191,19 @@ def offline(args, estimator, recorder):
 def live(args, estimator, recorder):
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node('d435_target_vision')
-    # A single DDS slot dropped the counterpart before message_filters could pair it.
-    qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
-    # Respect explicitly best-effort camera publishers, while using reliable
-    # transport for RealSense and recorded reliable image streams.
-    publishers = node.get_publishers_info_by_topic(RGB)
-    if any(p.qos_profile.reliability == ReliabilityPolicy.BEST_EFFORT for p in publishers):
-        qos.reliability = ReliabilityPolicy.BEST_EFFORT
+    # RGB, depth and CameraInfo may have different QoS. Late publishers
+    # must still match when the camera is started after this process.
+    def input_qos(topic):
+        pubs = node.get_publishers_info_by_topic(topic)
+        reliable = pubs and all(p.qos_profile.reliability == ReliabilityPolicy.RELIABLE for p in pubs)
+        return QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE if reliable
+                          else ReliabilityPolicy.BEST_EFFORT)
+
+    profiles = {topic: input_qos(topic) for topic in (RGB, DEPTH, INFO)}
     bridge = CvBridge()
     lock = Lock()
     latest = {}
-    diagnostics = dict(source='live', synchronization='exact header timestamps for aligned D435', transport='reliable unless publisher is best-effort', stale_seconds=args.stale_seconds, received=dict(rgb=0, depth=0, pairs=0),
+    diagnostics = dict(source='live', synchronization='exact header timestamps for aligned D435', transport={k: v.reliability.name for k, v in profiles.items()}, stale_seconds=args.stale_seconds, received=dict(rgb=0, depth=0, pairs=0),
                        state_heartbeats={}, transitions=[])
     state = ObservationState(args.stale_seconds)
     valid_pub = node.create_publisher(Bool, '/vision/target_valid', 10)
@@ -238,13 +240,13 @@ def live(args, estimator, recorder):
         valid_pub.publish(Bool(data=current == 'TRACKING'))
         state_pub.publish(String(data=current))
 
-    rgb_sub = message_filters.Subscriber(node, Image, RGB, qos_profile=qos)
-    depth_sub = message_filters.Subscriber(node, Image, DEPTH, qos_profile=qos)
+    rgb_sub = message_filters.Subscriber(node, Image, RGB, qos_profile=profiles[RGB])
+    depth_sub = message_filters.Subscriber(node, Image, DEPTH, qos_profile=profiles[DEPTH])
     rgb_sub.registerCallback(receive_rgb)
     depth_sub.registerCallback(receive_depth)
     synchronizer = message_filters.TimeSynchronizer([rgb_sub, depth_sub], 30)
     synchronizer.registerCallback(receive_pair)
-    info_sub = node.create_subscription(CameraInfo, INFO, receive_info, qos)
+    info_sub = node.create_subscription(CameraInfo, INFO, receive_info, profiles[INFO])
     timer = node.create_timer(.1, heartbeat)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
@@ -284,7 +286,7 @@ def live(args, estimator, recorder):
             image = bridge.imgmsg_to_cv2(rgb, 'bgr8')
             z = bridge.imgmsg_to_cv2(depth, 'passthrough') if depth is not None else None
             measured, preview = estimator.measure(image, z, depth.encoding if depth else '',
-                                                   abs(stamp(depth) - t) * 1000 if depth else None, driver)
+                                                   abs(stamp(depth) - t) * 1000 if depth else None, driver, stamp=t)
             # Reception timestamps and wall clock are distinct during rosbag replay.
             age = node.get_clock().now().nanoseconds / 1e9 - t
             if not args.replay and age > 1.:

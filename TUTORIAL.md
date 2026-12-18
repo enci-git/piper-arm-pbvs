@@ -69,7 +69,7 @@ ros2 launch piper_pbvs_ctrl observation.launch.py --show-args
 piper_ws/pbvs_sim/.venv/bin/python tests/regression/vision_smoke.py
 ```
 
-运行版只构建 description、gazebo、msgs 和 pbvs_ctrl，不安装旧 Piper 执行节点。运行前缀是 piper_ws/runtime/install。使用新终端，不叠加旧 piper_ws/install。构建还把 detector.py 与 best.onnx 按字节导出到 runtime/vision，已存在但不同就拒绝覆盖。视觉冒烟测试使用仓库中的 tests/fixtures/board.png。
+运行版只构建 description、gazebo、msgs 和 pbvs_ctrl，不安装旧 Piper 执行节点。运行前缀是 piper_ws/runtime/install。使用新终端，不叠加旧 piper_ws/install。构建还把 board_pose.py、detector.py 与 best.onnx 按字节导出到 runtime/vision，已存在但不同就拒绝覆盖。视觉冒烟测试使用仓库中的 tests/fixtures/board.png。
 
 全包开发检查可从项目根目录执行以下命令。此过程不调用设备。
 
@@ -210,6 +210,8 @@ run="$root/piper_ws/runtime/accept.4fCcw6Wr"
 )
 ```
 
+仿真使用固定的 `piper_ws/pbvs_sim/sim_mount.calib`，与 c8bab80 的仿真相机安装一致。重新标定实机不会移动仿真相机。共享视觉回归见 [12 月 18 日验收](docs/regression/accept-20261218.txt)。与 [12 月 16 日](docs/regression/accept-20261216.txt) 相比，两次均通过 30/30，动态均值 1.966 → 1.955 mm，P95 为 4.518 → 4.926 mm，静态末秒最大误差 3.194 → 3.933 mm。单次结果有波动。此数据只对应 Gazebo。
+
 面板逻辑和伺服单元测试在新终端运行。测试从 runtime 安装目录读取机器人描述，无需预先启动 Gazebo。若开启面板后需要取单帧，在另一个加载域 74 的终端进入同目录执行 `python3 capture.py`，会写入 gazebo-frame.png。
 
 ```bash
@@ -223,7 +225,7 @@ python3 -B -m unittest check_panel check_scene
 <a id="robot"></a>
 ## 4 实机操作
 
-当前目标为非接触悬停。实机影子示例距离 150 mm，Gazebo 为 290 mm。模型 TCP 偏置 135.8 mm 尚未精标。相机居中、销尖对孔和接触插入是不同实验。本版不执行插入或夹爪动作。现场风险评估和人员隔离参见 [OSHA 机器人安全资料](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4) 与设备手册。
+当前目标为非接触悬停。实机影子、现场配置模板和 Gazebo 的 TCP 悬停距离均为 290 mm。正式控制使用独立核准的现场配置。模型 TCP 偏置 135.8 mm 尚未精标。相机居中、销尖对孔和接触插入是不同实验。本版不执行插入或夹爪动作。现场风险评估和人员隔离参见 [OSHA 机器人安全资料](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4) 与设备手册。
 
 | 终端 | 工作 | 切换模式时 |
 |---|---|---|
@@ -239,6 +241,21 @@ python3 -B -m unittest check_panel check_scene
 
 ### 4.1 环境与无设备演练
 
+**每次到现场前先在仓库根目录离线检查。** 下面的脚本不会创建 ROS 节点、打开相机或连接 CAN。它检查运行环境、安装副本、手眼标定、检测器与模型、当前影子参数、现场配置和锁存目录。它不会修改设备状态或颁发运动许可。
+
+```bash
+./scripts/check_runtime.sh
+```
+
+退出码 0 仅表示已执行的离线项通过，未给关节值就不检查初姿。退出码 1 时查看 JSON 中的错误字段，构建或依赖异常时看终端提示。缺少 `/etc/piper-pbvs` 会报 `site_error`，缺少或无法写入 `/var/lib/piper-pbvs` 会报 `latch_error`。前者需要现场批准配置，后者需要服务账号具备建立与归档锁存的权限。已有锁存按 4.6 处理。不可用空文件代替配置或清除锁存。
+
+首次安装和待填参数分类见[实机准备清单](docs/site-readiness.md)。本机调参草稿位于 `piper_ws/runtime/site.draft.yaml`，它属于本地运行文件，其他机器可用源码目录中的 `config/site.template.yaml` 建立单独草稿。草稿不是许可文件。用下列命令列出未填字段，完整后检查结构及标定一致性。影子配置可另存 YAML，并将同一路径传入影子节点的 `--config`。对比输出中的 shadow_settings 和 control_settings，正式控制及复位拒绝 `--config`。修改参数后停机复测，正式配置改动还需重新审核。
+
+```bash
+./scripts/check_runtime.sh --config piper_ws/src/piper_pbvs_ctrl/config/shadow.yaml \
+  --site-draft piper_ws/runtime/site.draft.yaml
+```
+
 先按[安装说明](#setup)编译。之后每个新终端均先执行下列公共环境。不要加载旧工作区或其他机器人的 overlay。
 
 ```bash
@@ -253,10 +270,20 @@ ros2 run piper_pbvs_ctrl pbvs_runtime --help
 应定位到 piper_ws/runtime/install。以下演练临时切到 98 域并重映射到带时间戳的测试名称。只使用合成数据，无需接设备或安装现场权限。
 
 ```bash
-ROS_DOMAIN_ID=98 python3 -B tests/regression/shadow_ros.py
+ROS_DOMAIN_ID=98 ROS_LOCALHOST_ONLY=1 python3 -B tests/regression/vision_ros.py
+ROS_DOMAIN_ID=98 ROS_LOCALHOST_ONLY=1 python3 -B tests/regression/shadow_ros.py
 ```
 
-看到 shadow candidates 及 loss inhibits recording，说明候选产生且无效观测后停止记录。不得将合成测试发布到运行中的实物域。
+在已加载 runtime 环境的终端，从仓库根目录运行以下离线检查。无需启动相机、ROS 节点、CAN 或 SDK。
+
+```bash
+piper_ws/pbvs_sim/.venv/bin/python -B tests/regression/board_pose_test.py
+ros2 run piper_pbvs_ctrl pbvs_runtime preflight --calibration "$PWD/handeye_ws/calibrations/piper_d435_eih.calib" --joints-rad 0 0 0 0 0 0
+```
+
+六个零只用于复现边界，预期退出码为 1。省略 `--joints-rad` 仅查文件和锁存，不读取真实关节。输入值依次为 J1～J6 的弧度值。`model` 表示超出模型，`margin` 表示落在规划余量内。零位时 J2、J3 距模型边界不足 0.05 rad。若有已核准的现场配置，还会检查输入关节及 TCP 的现场范围。任何预检结果都不授权运动。缺少 /etc/piper-pbvs 时仍可进行纯视觉和已获准的影子验证。
+
+合成 ROS 测试中看到 shadow candidates 及 loss inhibits recording，说明候选产生且无效观测后停止记录。不得将合成测试发布到运行中的实物域。
 
 ### 4.2 连接前检查
 
@@ -282,6 +309,8 @@ ros2 topic hz /camera/camera/color/image_raw
 ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
 ros2 run rqt_image_view rqt_image_view
 ```
+
+仿真与实机使用同一份 `board_pose.py`。仿真保留原色相、邻域和最近点规则。打印板按 20 mm 色块、约 144 mm 板宽设计，结合颜色、连通面积、填充率和关键点距离选中心，拒绝截断、面积悬殊和非凸四边形。两者共用 IPPE、迭代回退、LM 精修、法向与连续性筛选。实机丢失或帧间隔超过 150 ms 后不用旧姿态选解。深度仍用于独立校验。观察 measurements.csv 的 status，`no_detection` 表示检测器无输出，`corner_refinement` 表示未获得四个可信中心，`pnp_rejected` 表示位姿未通过。保留原始 RGB 与对齐深度的录包，带标注的 latest.png 不用于计算准确率。
 
 终端 C 启动四色感知。下例使用历史板中心间距和示例内参，仅用于核验流程，设备更换前后必须按[标定说明](docs/calibration.md)重新确认。
 
@@ -320,6 +349,8 @@ ros2 run piper_pbvs_ctrl pbvs_runtime shadow \
   --output "$PWD/piper_ws/runtime/shadow-$(date +%Y%m%d-%H%M%S).jsonl"
 ```
 
+若初姿不满足规划范围，影子状态为 WAITING，查看 `reason`、`joints`、`q_rad` 和 `tcp`。不会生成候选或自动抬臂。仅在外部已验证的准备流程完成、收到合规反馈和新的有效观测后重新规划。正式控制在停稳后、发送 ready 前检查初姿，`initial_pose_blocked` 终止本次初始化。锁存和现场复位要求仍然适用。
+
 也可使用 `ros2 launch piper_pbvs_ctrl observation.launch.py mode:=shadow calibration:="$PWD/handeye_ws/calibrations/piper_d435_eih.calib"`，二选一。记录包含单调时间、关节名、q、rad、duration 和空 speed_percent。检查目标移动方向、首次接近方向、速度和位姿连续性。遮挡后应停止追加记录。不要把日志作为可下发轨迹。日志为空时先看 WAITING。检查结束用 Ctrl+C 各自关闭。禁止用真实运动填补只读验证缺失。
 
 **切换前复核**　固定目标板并核对 status 的 target 和 tcp。只移动目标板，检查目标变化方向和尺度，再遮挡目标，确认 WAITING 和日志停写。第一个终端中设置的环境变量不会自动传到另一个终端。以下命令仅在终端 F 读取刚生成的影子记录。
@@ -337,7 +368,7 @@ ros2 topic info /vision/quality --verbose
 
 1. 先完成独立保护、负载、停止距离、故障应对、工作空间、标定与影子验证。确认当前固件的状态字、时间源和 SDK 停止语义。确认仅接受非接触悬停，未实现插入。
 2. 由独立复核人员依据 piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml 创建 /etc/piper-pbvs/site.yaml。所有 null 必须实测填写。审核原始字节及设备后由另一名有权人员在同目录的 accepted.sha256 中登记 64 位小写 SHA256 纯摘要。目录与两文件必须属 root、禁止组和其他用户写入、禁止符号链接。服务账号需有 /var/lib/piper-pbvs 的创建和归档权限。不得用 sudo 运行控制节点。具体文件授权由现场管理。摘要防误改，不是身份签名。
-   当前模板已写入 controller=alignment、camera_color_optical_frame 和旧标定换算矩阵。核对板尺寸、相机内参和模型摘要、置信度、TCP、悬停距离、速度、关节及工作空间限制。默认影子限速 0.06 m/s 低于任务书动态目标，不能直接当作实物许可。以下只查询文件，不生成批准摘要。
+   当前模板包含旧标定的 calibration_sha256 与换算矩阵。PARK 新标定使用彩色光学系，不再追加光学变换。现场须独立复核同一文件的摘要和 flange_from_optical 矩阵，更新经审核的现场配置并重新验收。核对板尺寸、相机内参和模型摘要、置信度、TCP、悬停距离、速度、关节及工作空间限制。默认影子限速 0.06 m/s 低于任务书动态目标，不能直接当作实物许可。以下只查询文件，不生成批准摘要。
 
    ```bash
    cat piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml

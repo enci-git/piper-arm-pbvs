@@ -10,6 +10,10 @@
 - H 指 C/config/site.template.yaml 对应的独立 /etc/piper-pbvs/site.yaml，已填控制器名、光学帧和原手眼矩阵，其余字段留待现场验证。控制模式不继承 O 或 C/config/pbvs_params.yaml。运行中不热加载；修改必须停机、撤销原批准、离线验证后重新复核。
 - C/config/pbvs_params.yaml 仅给旧轻量模型。enable_control 默认 false，pbvs_sim.launch.py 显式只对轻量模型开启。不要通过修改这个开关授权实物。
 
+### 本机调参检查
+
+在根目录运行 `./scripts/check_runtime.sh --config "$HOME/shadow-test.yaml"` 查看影子参数实际值。重点核对 standoff_m（米）、tcp_m（米）、tcp_rpy（弧度）、hz 和 pbvs。有效性检查通过也不代表可以下发。影子启动时打印所用参数。正式控制只读批准配置，连接前显示控制参数并要求现场确认。可用 `--site-draft piper_ws/runtime/site.draft.yaml` 检查独立草稿；所有 null 需核实，不能用测试夹具、影子配置或模板数值填补现场数据。草稿通过后仍单独检查本机正式配置和持久锁存状态。
+
 ## 1. 相机、几何、YOLO、PnP
 
 | 名称和位置 | 单位或示例 | 作用、关系和验证 |
@@ -24,7 +28,7 @@
 | H settings.weights_sha256、intrinsics_sha256 | 64 位小写十六进制 | 对应模型和内参原始字节。与 /vision/quality 同帧核对；场景数据自报摘要不能替代发布者身份认证 |
 | O / H settings.frame | 光学帧名 | 必须与 RGB header.frame_id 完全一致，O 为 camera_color_optical_frame |
 | pbvs_runtime shadow --calibration；H flange_from_optical | 文件路径；4×4 旋转和平移 m | alignment 校验旧标定哈希并追加光学变换，控制时还须匹配现场矩阵。用固定板多姿态复算，不接受参数回退 |
-| O / H settings.tcp_m、tcp_rpy、standoff_m | m、rad、m；O 为 [0,0,0.1358]、[0,0,0]、0.15 | TCP 影响雅可比和悬停误差，先校工具再核验板法向。standoff_m 必须为正 |
+| O / H settings.tcp_m、tcp_rpy、standoff_m | m、rad、m；O 为 [0,0,0.1358]、[0,0,0]、0.29 | TCP 影响雅可比和悬停误差，先校工具再核验板法向。standoff_m 必须为正 |
 
 硬件视觉入口 PIPER_VISION_PYTHON 允许选择具备 ROS Python 模块和推理库的解释器。导出模型固定为 piper_ws/runtime/vision/best.onnx。核对 `sha256sum piper_ws/runtime/vision/best.onnx piper_ws/camera_vision/config/rgb-1280x720.json`。切换模型先在独立测试前缀验证，无需覆盖原模型。回滚时重新指定上一个内参路径和板参数，移除临时 --confidence，恢复获验收的文件摘要。
 

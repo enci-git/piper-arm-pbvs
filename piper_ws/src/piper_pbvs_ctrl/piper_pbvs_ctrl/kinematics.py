@@ -69,6 +69,21 @@ class PiperKinematics:
         self.safe_upper = JOINT_UPPER - self.limit_margin
         self.max_joint_vel = JOINT_MAX_VEL * float(max_joint_vel_scale)
 
+    def planning_issues(self, q):
+        """Classify measured joints without projecting feedback onto a limit."""
+        q = np.asarray(q, dtype=float)
+        if q.shape != (6,) or not np.isfinite(q).all():
+            raise ValueError('invalid measured joints')
+        issues = []
+        for i, angle in enumerate(q):
+            if self.safe_lower[i] <= angle <= self.safe_upper[i]:
+                continue
+            model = not JOINT_LOWER[i] <= angle <= JOINT_UPPER[i]
+            lo, hi = (JOINT_LOWER, JOINT_UPPER) if model else (self.safe_lower, self.safe_upper)
+            issues.append(dict(joint=JOINT_NAMES[i], kind='model' if model else 'margin',
+                               angle_rad=float(angle), lower_rad=float(lo[i]), upper_rad=float(hi[i])))
+        return issues
+
     def forward_kinematics(self, q: np.ndarray) -> KinematicsResult:
         q = np.asarray(q, dtype=np.float64).reshape(6)
         t = np.eye(4, dtype=np.float64)
