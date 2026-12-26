@@ -10,6 +10,7 @@ import time
 import yaml
 import numpy as np
 from .supervisor import Limits
+from ..controller_limits import ControllerLimits
 from ..robot_interface import check, vector, finite
 
 
@@ -30,11 +31,20 @@ def settings(c, hardware=False):
     check(c['pair_skew'] <= c['joint_age'] and c['image_age'] <= .15 and c['joint_scale'] <= 1,
           'age/scale')
     keys = {'kp_pos_far','kp_pos_near','kp_rot_far','kp_rot_near','max_lin_vel','max_ang_vel'}
+    aruco = 'aruco_id' in c
+    if aruco:
+        check(type(c['aruco_id']) is int and 0 <= c['aruco_id'] < 1024
+              and c.get('aruco_dict') == 'DICT_ARUCO_ORIGINAL'
+              and c.get('controller') == 'alignment', 'ArUco profile')
+        width, height = vector(tuple(c['board_mm']), 2)
+        check(width == height and width > 0, 'ArUco dimensions')
+        check('weights_sha256' not in c and 'confidence_gate' not in c, 'mixed target profile')
     if hardware:
-        for tag in ('intrinsics_sha256','weights_sha256'):
+        for tag in (('intrinsics_sha256',) if aruco else ('intrinsics_sha256','weights_sha256')):
             check(re.fullmatch('[a-f0-9]{64}', str(c[tag])), tag)
         check(all(n > 0 for n in vector(tuple(c['board_mm']), 2)), 'board dimensions')
-        check(finite(c['confidence_gate']) and 0 < c['confidence_gate'] <= 1, 'confidence')
+        if not aruco:
+            check(finite(c['confidence_gate']) and 0 < c['confidence_gate'] <= 1, 'confidence')
         keys.update(('max_lin_acc','max_ang_acc','ff_gain','ff_lpf_alpha','max_target_vel_est'))
     check(c.get('controller', 'legacy') in ('legacy', 'alignment'), 'unknown controller')
     if c.get('controller') == 'alignment':
@@ -49,15 +59,25 @@ def settings(c, hardware=False):
     return c
 
 
+def check_model(firmware, cfg):
+    match = re.fullmatch(r'S-V(\d+)\.(\d+)-(\d+)', firmware)
+    check(match is not None, 'expected PiPER firmware S-Vx.y-z')
+    version = tuple(map(int, match.groups()))
+    model = 'pre_1_6_3' if version < (1, 6, 3) else 'current'
+    check(cfg.get('kinematic_model', 'current') == model, 'firmware/kinematics mismatch')
+
+
 def validate(site):
     check(re.fullmatch('can[0-9]+', str(site['channel'])), 'physical interface')
     for name in ('serial','firmware'):
         check(isinstance(site[name], str) and site[name].strip(), name)
+    check_model(site['firmware'], site['settings'])
     check(finite(site['expires_unix']) and time.time() < site['expires_unix'], 'site permission expired')
     transform(site['flange_from_optical'])
     c = settings(site['settings'], True)
     p = Limits(**{k: tuple(v) if isinstance(v, list) else v for k,v in site['limits'].items()},
                joint_age=c['joint_age'], image_age=c['image_age'])
+    ControllerLimits.decode(c.get('motor_replies')).validate_site(p)
     check(type(site['speed_percent']) is int and 0 < site['speed_percent'] <= p.percent_cap,
           'explicit speed required')
     check(p.heartbeat > 1/c['hz'] and p.command_age <= p.heartbeat, 'heartbeat')

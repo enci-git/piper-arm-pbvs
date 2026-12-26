@@ -7,11 +7,12 @@ from scipy.spatial.transform import Rotation
 
 
 class TargetEstimator:
-    def __init__(self, calibration, board, square_mm, marker_size=None, confidence=.25):
+    def __init__(self, calibration, board, square_mm, marker_size=None, confidence=.25, aruco_id=None):
         self.calibration = calibration
         self.K = np.asarray(calibration['k'], dtype=float).reshape(3, 3)
         self.D = np.asarray(calibration['d'], dtype=float)
         self.board = tuple(board) if board else None
+        self.aruco_id = aruco_id
         self.detector = None
         self.weights_digest = None
         self.previous_corners = None
@@ -29,10 +30,16 @@ class TargetEstimator:
             import os
             import hashlib
             root = os.environ.get('PIPER_VISION_ROOT')
-            model = (Path(root) if root else Path(__file__).resolve().parents[1] /
-                     'pbvs_sim/runs/target_pretrained/weights') / 'best.onnx'
-            self.weights_digest = hashlib.sha256(model.read_bytes()).hexdigest()
-            self.detector = Detector(str(model), confidence)
+            if aruco_id is not None:
+                dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_ARUCO_ORIGINAL)
+                params = cv2.aruco.DetectorParameters()
+                params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+                self.detector = cv2.aruco.ArucoDetector(dictionary, params)
+            else:
+                model = (Path(root) if root else Path(__file__).resolve().parents[1] /
+                         'pbvs_sim/runs/target_pretrained/weights') / 'best.onnx'
+                self.weights_digest = hashlib.sha256(model.read_bytes()).hexdigest()
+                self.detector = Detector(str(model), confidence)
             self.points = None
             if marker_size:
                 w, h = marker_size
@@ -57,6 +64,13 @@ class TargetEstimator:
                     points = points[::-1].copy()
             self.previous_corners = points.copy()
             return points, ''
+        if self.aruco_id is not None:
+            corners, ids, _ = self.detector.detectMarkers(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+            matches = [] if ids is None else np.flatnonzero(ids.ravel() == self.aruco_id)
+            if len(matches) != 1:
+                return None, ''
+            # Decoded TL,TR,BR,BL correspond to the planner's x-right,y-down plane.
+            return corners[matches[0]].reshape(4, 2).astype(float), ''
         detection = self.detector.predict(image)
         if detection is None:
             return None, ''
@@ -82,6 +96,9 @@ class TargetEstimator:
             result['processing_ms'] = (time.monotonic() - started) * 1000
             return result, image
         preview = image.copy()
+        if self.aruco_id is not None:
+            cv2.aruco.drawDetectedMarkers(preview, [points.astype(np.float32).reshape(1,4,2)],
+                                          np.array([[self.aruco_id]], np.int32))
         for x, y in np.round(points).astype(int):
             cv2.circle(preview, (x, y), 2, (0, 255, 255), 1)
         if self.points is None:

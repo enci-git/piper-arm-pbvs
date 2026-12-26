@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import ExitStack
 import json
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -14,7 +15,8 @@ from piper_pbvs_ctrl.runtime import observer, shadow_camera
 from piper_pbvs_ctrl.robot_interface import NAMES
 
 root = Path(__file__).resolve().parents[2]
-cfg = yaml.safe_load((root/'piper_ws/src/piper_pbvs_ctrl/config/shadow.yaml').read_text())
+profile = 'shadow_aruco.yaml' if '--aruco' in sys.argv else 'shadow.yaml'
+cfg = yaml.safe_load((root/'piper_ws/src/piper_pbvs_ctrl/config'/profile).read_text())
 camera = shadow_camera(str(root/'handeye_ws/calibrations/piper_d435_eih.calib'))
 prefix = '/test_'+str(time.time_ns())
 topics = ['/vision/quality','/pbvs/measured/joints','/pbvs/runtime/status']
@@ -39,14 +41,16 @@ with ExitStack() as stack:
     source.create_subscription(String, topics[2], lambda m: statuses.append(json.loads(m.data)['state']), 10)
     joint = source.create_publisher(JointState, topics[1], 1)
     vision = source.create_publisher(String, topics[0], 1)
-    def pump(valid, zero=False):
-        state = JointState(name=list(NAMES), position=[0.]*6 if zero else [0.,1.45,-1.35,0.,.78,0.])
+    def pump(valid, pose=None):
+        state = JointState(name=list(NAMES), position=pose if pose is not None else [0.,1.45,-1.35,0.,.78,0.])
         state.header.stamp = source.get_clock().now().to_msg()
         joint.publish(state)
         quality = dict(source='live', stamp=time.time()-.03, state='TRACKING',
                        status='valid' if valid else 'invalid', depth_status='valid',
                        frame_id=cfg['frame'], x_m=0.,y_m=0.,z_m=.3,qx=0.,qy=0.,qz=0.,qw=1.,
                        depth_minus_pnp_mm=0., depth_m=.3, reprojection_px=.5,sync_dt_ms=0.)
+        if 'aruco_id' in cfg:
+            quality.update({k:cfg[k] for k in ('aruco_id','aruco_dict','board_mm','intrinsics_sha256')})
         vision.publish(String(data=json.dumps(quality)))
         until = time.monotonic()+.01
         while time.monotonic()<until:
@@ -54,14 +58,20 @@ with ExitStack() as stack:
             rclpy.spin_once(read_only,timeout_sec=0.)
             rclpy.spin_once(source,timeout_sec=0.)
     for _ in range(40):
-        pump(True, zero=True)
+        pump(True, [0., -.09, 0., 0., 0., 0.])
     assert 'WAITING' in statuses and not out.read_text()
+    for _ in range(40):
+        pump(True, [0.]*6)
+    previews = [json.loads(x) for x in out.read_text().splitlines()]
+    assert 'SHADOW_PREVIEW' in statuses and previews
+    assert all(x['diagnostic_only'] and x['q'][1] >= 0 >= x['q'][2] for x in previews)
     for _ in range(90):
         pump(True)
     for _ in range(10):
         pump(False)
     rows = out.read_text().splitlines()
-    assert len(rows) >= 5
+    assert len(rows) >= len(previews) + 5
+    assert not json.loads(rows[-1]).get('diagnostic_only')
     assert all(json.loads(x)['speed_percent'] is None for x in rows)
     for _ in range(25):
         pump(False)

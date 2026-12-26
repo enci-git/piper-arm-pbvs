@@ -4,8 +4,14 @@ set -eo pipefail
 source "$(dirname "$0")/env.sh"
 root=$PIPER_PROJECT_ROOT
 s=$PIPER_WS_DIR/pbvs_sim
-case "${1:-}" in auto|accept|panel|probe) mode=$1;; *) echo 'usage: scripts/simulation.sh auto|accept|panel|probe'; exit 2;; esac
+case "${1:-}" in auto|constant|accept|panel|probe|range|scan) mode=$1;; *) echo 'usage: scripts/simulation.sh auto|constant|accept|panel|probe|range|scan'; exit 2;; esac
 test -f "$PIPER_WS_DIR/runtime/install/setup.bash"
+if [[ $mode == scan ]]; then
+    source /opt/ros/humble/setup.bash
+    source "$PIPER_WS_DIR/runtime/install/setup.bash"
+    export PYTHONPATH="$s:${PYTHONPATH:-}" PBVS_START=alignment OPENBLAS_NUM_THREADS=1
+    exec python3 "$root/tests/regression/scan_workspace.py"
+fi
 test -x "$s/.venv/bin/python"
 test -f "$s/runs/target_pretrained/weights/best.onnx"
 mkdir -p "$PIPER_WS_DIR/runtime"
@@ -26,9 +32,9 @@ for d in assets runs runtime .venv; do ln -s "$s/$d" "$d"; done
 export ROS_LOG_DIR="$out/roslog" PBVS_RENDERER="${PBVS_RENDERER:-nvidia}" PBVS_BACKEND="${PBVS_BACKEND:-cuda}"
 export PBVS_LEAD="${PBVS_LEAD:-.022}" PBVS_FINE_CLOCK=1 PBVS_START=alignment PBVS_WIDTH=640
 export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 YOLO_AUTOINSTALL=false
-unset PBVS_PANEL FASTRTPS_DEFAULT_PROFILES_FILE
+unset PBVS_PANEL PBVS_CONSTANT PBVS_ACCEPT FASTRTPS_DEFAULT_PROFILES_FILE
 if [[ "${PBVS_TRANSPORT:-shm}" == shm ]]; then export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/panel_transport.xml"; fi
-if [[ $mode == panel || $mode == probe ]]; then
+if [[ $mode == panel || $mode == probe || $mode == range ]]; then
     export PBVS_PANEL=1 FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/panel_transport.xml"
 fi
 source sim_env.sh
@@ -77,7 +83,8 @@ if [[ $mode == accept ]]; then
     python3 "$root/tests/regression/accept.py" results/accept | tee results/metrics.txt
     exit
 fi
-if [[ $mode == auto ]]; then
+if [[ $mode == auto || $mode == constant ]]; then
+    if [[ $mode == constant ]]; then export PBVS_CONSTANT=1; fi
     ./run_trial.sh .1 auto
     python3 "$root/tests/regression/stats.py" auto results/auto | tee results/metrics.txt
     exit
@@ -89,10 +96,14 @@ read -ra angles <<< "$start"
 python3 ../piper_control/piper_command.py joints "${angles[@]}" >results/panel.start.log 2>&1
 .venv/bin/python -u pbvs.py --enable-motion --seconds inf --log results/panel.servo.csv >results/panel.servo.log 2>&1 &
 servo=$!
-if [[ $mode == probe ]]; then
-    QT_QPA_PLATFORM=offscreen python3 -u "$root/tests/regression/panel_probe.py" |tee results/probe.txt
+if [[ $mode == probe || $mode == range ]]; then
+    QT_QPA_PLATFORM=offscreen python3 -u "$root/tests/regression/panel_probe.py" "$mode" |tee results/probe.txt
     grep -q COMPLETE results/probe.txt
-    python3 "$root/tests/regression/stats.py" panel results/qt.csv |tee results/metrics.txt
+    if [[ $mode == range ]]; then
+        python3 "$root/tests/regression/range_stats.py" | tee results/metrics.txt
+    else
+        python3 "$root/tests/regression/stats.py" panel results/qt.csv |tee results/metrics.txt
+    fi
 else
     python3 -u target_panel.py
 fi

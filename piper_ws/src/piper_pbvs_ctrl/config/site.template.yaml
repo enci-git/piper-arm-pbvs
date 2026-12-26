@@ -1,4 +1,5 @@
 # Incomplete by design. No control values inherited from shadow.yaml.
+allow_mode_switch: false
 channel: null
 serial: null
 firmware: null
@@ -14,6 +15,8 @@ flange_from_optical:
 speed_percent: null
 settings:
   controller: alignment
+  motor_replies: null  # 0x473, J1..J6
+  kinematic_model: pre_1_6_3  # S-V1.5-8; use current for S-V1.6-3 and later
   frame: camera_color_optical_frame
   intrinsics_sha256: null
   weights_sha256: null

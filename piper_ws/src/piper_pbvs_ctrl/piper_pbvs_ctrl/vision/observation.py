@@ -16,7 +16,11 @@ class Observation:
         check(data['state'] == 'TRACKING' and data['status'] == 'valid'
               and data['source'] == 'live' and data['frame_id'] == settings['frame']
               and data['depth_status'] == 'valid', 'vision not valid')
-        for key in ('intrinsics_sha256','weights_sha256','board_mm','confidence_gate'):
+        check(('aruco_id' in data) == ('aruco_id' in settings), 'target type mismatch')
+        if 'aruco_id' in settings:
+            check(type(data['aruco_id']) is int and data.get('aruco_dict') == 'DICT_ARUCO_ORIGINAL',
+                  'ArUco identification')
+        for key in ('intrinsics_sha256','weights_sha256','board_mm','confidence_gate','aruco_id','aruco_dict'):
             if key in settings:
                 check(data[key] == settings[key], 'vision profile mismatch: '+key)
         t = data['stamp']

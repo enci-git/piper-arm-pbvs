@@ -1,7 +1,7 @@
 """Exact 6-DOF kinematics and Jacobian velocity solver for AgileX PiPER.
 
 Parameters are extracted directly from piper_description/urdf/piper_description.urdf
-(firmware >= S-V1.6-3).
+and piper_description_old.urdf (before S-V1.6-3).
 """
 from __future__ import annotations
 
@@ -62,8 +62,16 @@ class PiperKinematics:
         t_flange_tool: np.ndarray | None = None,
         limit_margin_rad: float = 0.05,
         max_joint_vel_scale: float = 0.4,
+        kinematic_model: str = "current",
     ) -> None:
         self.t_flange_tool = np.eye(4, dtype=np.float64) if t_flange_tool is None else np.array(t_flange_tool, dtype=np.float64)
+        if kinematic_model not in ('current', 'pre_1_6_3'):
+            raise ValueError('unknown PiPER kinematic model')
+        self.origins = list(_FIXED_ORIGINS)
+        if kinematic_model == 'pre_1_6_3':
+            # Fixed joint origins from piper_description_old.urdf. Never offset feedback.
+            self.origins[1] = _make_tf(PIPER_JOINTS[1][0], (1.5708, -.10095, -3.1416))
+            self.origins[2] = _make_tf(PIPER_JOINTS[2][0], (0., 0., -1.759))
         self.limit_margin = float(limit_margin_rad)
         self.safe_lower = JOINT_LOWER + self.limit_margin
         self.safe_upper = JOINT_UPPER - self.limit_margin
@@ -91,7 +99,7 @@ class PiperKinematics:
         axes = np.zeros((6, 3), dtype=np.float64)
 
         for i in range(6):
-            t = t @ _FIXED_ORIGINS[i] @ _rot_z(q[i])
+            t = t @ self.origins[i] @ _rot_z(q[i])
             origins[i] = t[:3, 3]
             axes[i] = t[:3, 2]  # all 6 revolute joints rotate around local +Z
 

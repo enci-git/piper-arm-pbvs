@@ -298,3 +298,48 @@ def test_locked_frame_snapshot_rejects_future(monkeypatch):
         else:
             with pytest.raises(ValueError, match='future'):
                 cache.sample(None, .1, .01)
+
+
+@pytest.mark.parametrize('problem,reason', [
+    (None, None), ('teaching', 'CAN MOVE J'), ('disabled', 'drive 3'),
+    ('missing', '1/2 cycles'), ('zero', 'initial_pose_blocked'),
+    ('replay', 'invalid CAN startup feedback')])
+def test_startup_reads_two_distinct_cycles(monkeypatch, problem, reason):
+    from piper_pbvs_ctrl import state_monitor as sm
+    clock = SimpleNamespace(time=lambda: 2., monotonic=lambda: 1.)
+    monkeypatch.setattr(sm, 'time', clock)
+    frames = []
+    for i in range(2):
+        for key in FrameCache.PAIRS + FrameCache.STATUS:
+            if i and problem == 'missing' and key == 0x263:
+                continue
+            data = bytearray(8)
+            if key == 0x2A1:
+                data[:4] = bytes((1, 0, 1, 0))
+                if i and problem == 'teaching':
+                    data[0] = 2
+            elif key in FrameCache.STATUS:
+                data[5] = 0 if i and key == 0x263 and problem == 'disabled' else 0x40
+            elif problem != 'zero':
+                j = 2 * FrameCache.PAIRS.index(key)
+                data = struct.pack('>ii', *np.rint(np.degrees(Q[j:j+2])*1000).astype(int))
+            frames.append(SimpleNamespace(arbitration_id=key, data=data, is_error_frame=False,
+                          is_extended_id=False, is_remote_frame=False,
+                          timestamp=1.93 if problem == 'replay' else 1.93+.03*i))
+
+    def recv(timeout):
+        if frames:
+            return frames.pop(0)
+        clock.monotonic = lambda: 4.
+        return None
+
+    bus = SimpleNamespace(recv=recv)
+    cfg = dict(controller='alignment', joint_age=.15, pair_skew=.01)
+    guard = SafetySupervisor(LIMITS, PiperKinematics())
+    if reason:
+        with pytest.raises(ValueError, match=reason):
+            sm.startup_feedback(bus, cfg, guard, 3.)
+    else:
+        sm.startup_feedback(bus, cfg, guard, 3.)
+        assert not frames
+    assert guard.state == 'DISABLED' and guard.last_sample is None

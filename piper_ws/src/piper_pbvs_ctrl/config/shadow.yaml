@@ -10,6 +10,8 @@ tcp_rpy: [0, 0, 0]
 joint_scale: 0.18
 standoff_m: 0.29
 controller: alignment
+motor_replies: ['0105dcfa2400c800', '020708000000c800', '030000f95c00c800', '0403e8fc1800c800', '0502bcfd4400c800', '060708f8f800c800']  # 0x473, J1..J6
+kinematic_model: pre_1_6_3  # PiPER S-V1.5-8
 pbvs:
   kp_pos: 7.0
   kp_rot: 3.0

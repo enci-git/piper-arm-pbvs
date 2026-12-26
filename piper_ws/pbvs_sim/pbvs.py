@@ -27,11 +27,12 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 import board_pose
 from detector import Detector
+from piper_pbvs_ctrl.dynamic import ReversalPredictor, bounded_velocity, local_motion, reversal_deadline
 from piper_pbvs_ctrl.tracking import (
-    fit_motion, joint_velocity, limit_norm, observe, periodic_motion, rotation_count, tracking_twist,
+    observe, rotation_count, tracking_twist,
 )
 
-from scene import DISTANCE, POINTS, TCP_OFFSET, TCP_STANDOFF, OPTICAL_ROTATION
+from scene import PANEL_J3_MIN, DISTANCE, POINTS, TCP_OFFSET, TCP_STANDOFF, OPTICAL_ROTATION
 
 JOINTS = [f"joint{i}" for i in range(1, 7)]
 BASE = "base_link"
@@ -89,6 +90,14 @@ class PanelFilter:
         confidence = np.clip((evidence - np.deg2rad([.55, .55, .15])) /
                              np.deg2rad([.65, .65, .35]), 0., 1.)
         if self.anchor is not None:
+            # The board centre can stay fixed during a tilt. A frozen orientation
+            # would bias the 290 mm hover offset even after the board stops.
+            if np.max(abs(rate[:2])) < np.deg2rad(3):
+                correction = np.median(rv[:, :2], axis=0)
+                if np.linalg.norm(correction) > np.deg2rad(.25):
+                    delta = np.r_[.15 * correction, 0.]
+                    filtered = filtered * Rotation.from_rotvec(delta)
+                    self.anchor = self.anchor[0], filtered
             confidence[:2] = 0.
         prediction = center + (np.array([.15, .15, .32]) - t.mean()) * rate
         correction = confidence * np.clip(prediction, -np.deg2rad(9), np.deg2rad(9))
@@ -113,9 +122,7 @@ class PanelFilter:
                 self.anchor = np.median(xyz, axis=0), rotation
         if self.anchor is not None:
             return self.anchor[0], np.zeros(3), np.zeros(3), self.anchor[1]
-        # Manual moves can stop or reverse at any time. Avoid periodic extrapolation.
-        window = [(t, p) for t, p in recent if sec - t <= .17]
-        pos, vel, acc = fit_motion(window)
+        pos, vel, acc = local_motion(recent)
         return pos, vel, acc, rotation
 
 
@@ -136,6 +143,7 @@ class Servo(Node):
         self.last_tf_error = ''
         self.target = None
         self.history = deque(maxlen=100)
+        self.predictor = ReversalPredictor()
         self.motion = None
         self.panel_filter = PanelFilter() if os.getenv("PBVS_PANEL") == "1" else None
         self.tick_stamp = None
@@ -146,6 +154,7 @@ class Servo(Node):
         self.processing_period = .15
         self.rejections = {}
         self.velocity = np.zeros(6)
+        self.reversal_until = -np.inf
         self.command_stamp = None
         self.held = True
         self.valid_streak = 0
@@ -165,6 +174,8 @@ class Servo(Node):
         limits = [j.find("limit") for j in chain]
         self.lower = np.array([float(l.get("lower")) for l in limits])
         self.upper = np.array([float(l.get("upper")) for l in limits])
+        if self.panel_filter is not None:
+            self.lower[2] = max(self.lower[2], PANEL_J3_MIN)
         latest = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.image_sub = self.create_subscription(Image, args.image, self.set_image, latest)
         self.info_sub = self.create_subscription(CameraInfo, args.info, self.set_info, qos_profile_sensor_data)
@@ -239,9 +250,14 @@ class Servo(Node):
         if valid:
             dt = .02 if self.command_stamp is None else min(sec - self.command_stamp, .05)
             age = max(0., sec - stamp) + self.args.lead
+            if self.panel_filter is None:
+                self.reversal_until = reversal_deadline(
+                    self.reversal_until, sec, motion[3], jac, self.velocity)
+            reversing = sec < self.reversal_until
+            kp = 7. if self.panel_filter is not None else 11.
             twist = tracking_twist(motion[2:], tcp, rotation, self.target_to_tcp,
-                                   TCP_STANDOFF, age)
-            commanded = self.command_twist(joints, jac, twist, dt)
+                                   TCP_STANDOFF, age, kp=20. if reversing else kp)
+            commanded = self.command_twist(joints, jac, twist, dt, reversing)
             if commanded:
                 self.command_stamp = sec
                 self.held = False
@@ -252,9 +268,10 @@ class Servo(Node):
             self.command_stamp = None
         self.control_log.writerow([now, sec, stamp, *tcp, *rotation.as_quat(), int(commanded), *joints])
 
-    def command_twist(self, joints, jac, twist, dt):
-        velocity = joint_velocity(jac, twist, self.velocity, dt)
+    def command_twist(self, joints, jac, twist, dt, reversing):
         horizon = .06
+        weight = .26 if self.panel_filter is not None else None
+        velocity = bounded_velocity(jac, twist, self.velocity, dt, 1.1, reversing, weight)
         # Leave room for tracking error at the simulated joint stops.
         q = np.clip(joints + horizon * velocity, self.lower + .01, self.upper - .01)
         commanded = self.publish(q, horizon)
@@ -347,7 +364,7 @@ class Servo(Node):
             goal_p, target_velocity, acceleration, anchor_r = self.panel_filter.estimate(self.history, goal_r)
             goal_r = self.panel_filter.predict_rotation(sec, raw_r, anchor_r)
         else:
-            goal_p, target_velocity, acceleration = fit_motion(self.history)
+            goal_p, target_velocity, acceleration = self.predictor.update(self.history)
         self.valid_streak += 1
         ready = self.valid_streak >= 2
         self.last_detection_sim = sec

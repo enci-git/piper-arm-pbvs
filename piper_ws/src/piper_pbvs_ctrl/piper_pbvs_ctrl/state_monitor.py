@@ -59,6 +59,28 @@ class FrameCache:
                 return
             self.frames[key] = stamp, bytes(msg.data)
 
+    def startup_snapshot(self, age, skew, after):
+        """Independent snapshot for the mode handshake, never for motion."""
+        with self.lock:
+            check(not self.error, 'invalid CAN startup feedback')
+            keys = self.PAIRS + self.STATUS
+            if not all(k in self.frames for k in keys):
+                return None
+            now = time.time()
+            for k in keys:
+                fresh(now, self.frames[k][0], age)
+            mode = startup_mode(self.frames[0x2A1][1], True)
+            check(all(self.frames[k][1][5] == 0x40 for k in self.STATUS[1:]),
+                  'not all drives enabled and healthy')
+            if min(self.frames[k][0] for k in keys) <= after:
+                return None
+            stamps = [self.frames[k][0] for k in self.PAIRS]
+            if max(stamps)-min(stamps) > skew:
+                return None
+            q = tuple(math.radians(x/1000) for k in self.PAIRS
+                      for x in struct.unpack('>ii', self.frames[k][1]))
+            return mode, min(stamps), q
+
     def sample(self, wall, age, skew, control=False):
         with self.lock:
             # A frame may arrive between the caller reading the clock and taking this lock.
@@ -82,3 +104,54 @@ class FrameCache:
             self.previous = max(stamps)
             return min(stamps), tuple(math.radians(x/1000) for k in self.PAIRS
                                       for x in struct.unpack('>ii', self.frames[k][1]))
+
+
+def startup_mode(data, switch):
+    if data[:4] == bytes((1, 0, 1, 0)) and data[6:] == bytes(2):
+        return 'ready'
+    if switch and data[1:] == bytes(7) and data[0] in (0, 2):
+        return 'teaching' if data[0] == 2 else 'standby'
+    raise ValueError(f'expected healthy CAN MOVE J, received 0x2A1={data.hex()}')
+
+
+def startup_feedback(bus, cfg, guard, deadline, *, switch=False):
+    """Two independent, complete feedback cycles before opening the SDK.
+
+    The caller owns the physical interface lock. No writes or latch changes.
+    The normal owner still has to establish fresh standstill after connecting.
+    """
+    cache = FrameCache()
+    needed = set(cache.PAIRS + cache.STATUS)
+    seen = set()
+    mode = None
+    cycles = 0
+    while time.monotonic() < deadline:
+        msg = bus.recv(.025)
+        if msg is None or msg.arbitration_id not in needed:
+            continue
+        cache.receive(msg)
+        check(not cache.error, 'invalid CAN startup feedback')
+        key = msg.arbitration_id
+        data = cache.frames[key][1]
+        if key == 0x2A1:
+            current = startup_mode(data, switch)
+            check(mode is None or current == mode, 'changing startup mode')
+            mode = current
+        elif key in cache.STATUS:
+            check(data[5] == 0x40, f'drive {key-0x260} status {data[5]:#04x}')
+        seen.add(key)
+        if seen != needed:
+            continue
+        sample = cache.startup_snapshot(cfg['joint_age'], cfg['pair_skew'], 0.)
+        if sample is None:
+            continue
+        q = np.array(sample[2])
+        if cfg.get('controller') == 'alignment':
+            issues = guard.kin.planning_issues(q)
+            check(not issues, f'initial_pose_blocked: {issues}')
+        guard.inside(q)
+        cycles += 1
+        if cycles == 2:
+            return mode
+        seen.clear()
+    raise ValueError(f'incomplete startup feedback: {cycles}/2 cycles')

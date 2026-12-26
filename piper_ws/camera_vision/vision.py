@@ -58,7 +58,7 @@ class Recorder:
         self.writer.writeheader()
         self.counts = Counter()
         self.last_preview = 0.
-        self.metadata = dict(calibration, board=args.board, square_mm=args.square_mm,
+        self.metadata = dict(calibration, aruco_id=args.aruco_id, board=args.board, square_mm=args.square_mm,
                              width_mm=args.width_mm, height_mm=args.height_mm,
                              stale_seconds=args.stale_seconds,
                              source='controlled_mask_replay' if args.mask else ('rosbag' if args.bag else 'live'),
@@ -298,6 +298,8 @@ def live(args, estimator, recorder):
                             intrinsics_sha256=args.intrinsics_sha256,
                             board_mm=[args.width_mm, args.height_mm], confidence_gate=args.confidence,
                             weights_sha256=estimator.weights_digest)
+            if args.aruco_id is not None:
+                measured.update(aruco_id=args.aruco_id, aruco_dict='DICT_ARUCO_ORIGINAL')
             if tracking == 'TRACKING' and measured['status'] == 'valid':
                 pose = PoseStamped()
                 pose.header = rgb.header
@@ -323,6 +325,7 @@ def live(args, estimator, recorder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--aruco-id', type=int)
     parser.add_argument('--confidence', type=float, default=.25)
     parser.add_argument('--board', nargs=2, type=int)
     parser.add_argument('--square-mm', type=float)
@@ -338,6 +341,10 @@ def main():
     parser.add_argument('--label')
     parser.add_argument('--mask', nargs=2, type=float, help='Controlled image masking interval in bag seconds')
     args = parser.parse_args()
+    if args.aruco_id is not None:
+        if (args.board or not 0 <= args.aruco_id < 1024 or not args.width_mm
+                or not math.isfinite(args.width_mm) or args.width_mm != args.height_mm):
+            parser.error('ArUco requires ID 0..1023 and equal positive width/height in mm')
     if args.board and (min(args.board) < 3 or not args.square_mm or args.square_mm <= 0):
         parser.error('Provide board inner corners and positive square side')
     if (args.width_mm is None) != (args.height_mm is None):
@@ -357,7 +364,7 @@ def main():
     args.intrinsics_sha256 = hashlib.sha256(data).hexdigest()
     calibration = json.loads(data)
     estimator = TargetEstimator(calibration, args.board, args.square_mm,
-                                (args.width_mm, args.height_mm) if args.width_mm else None, confidence=args.confidence)
+                                (args.width_mm, args.height_mm) if args.width_mm else None, confidence=args.confidence, aruco_id=args.aruco_id)
     recorder = Recorder(args, calibration)
     diagnostics = {}
     try:

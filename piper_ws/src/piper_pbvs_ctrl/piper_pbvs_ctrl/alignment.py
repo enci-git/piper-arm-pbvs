@@ -3,7 +3,8 @@ from collections import deque
 import numpy as np
 from scipy.spatial.transform import Rotation
 from .robot_interface import check
-from .tracking import fit_motion, joint_velocity, limit_norm, observe, rotation_count, tracking_twist
+from .dynamic import ReversalPredictor, bounded_velocity, reversal_deadline
+from .tracking import limit_norm, observe, rotation_count, tracking_twist
 
 
 class Alignment:
@@ -19,6 +20,8 @@ class Alignment:
 
     def reset(self):
         self.history = deque(maxlen=256)
+        self.predictor = ReversalPredictor()
+        self.reversal_until = -np.inf
         self.target = self.candidate = self.motion = None
         self.prev = np.zeros(6)
         self.twist = np.zeros(6)
@@ -44,7 +47,8 @@ class Alignment:
         self.candidate = None
         filtered = observe(self.history, self.target, stamp, p, r)
         self.target = stamp, filtered
-        self.motion = (*fit_motion(self.history), filtered) if len(self.history) >= 2 else None
+        estimate = self.predictor.update(self.history)
+        self.motion = (*estimate, filtered) if len(self.history) >= 2 else None
         return goal
 
     def command(self, q, wall, dt):
@@ -52,21 +56,27 @@ class Alignment:
         if issues:
             self.reset()
             raise ValueError(f'outside planning margin: {issues}')
+        return self._bounded_command(q, wall, dt, self.kin.safe_lower, self.kin.safe_upper)
+
+    def _bounded_command(self, q, wall, dt, lower, upper):
         cfg = self.settings['pbvs']
         fk = self.kin.forward_kinematics(q)
         tcp = fk.t_base_tool
         age = wall - self.target[0] + cfg['lead_s']
+        self.reversal_until = reversal_deadline(
+            self.reversal_until, wall, self.motion[1], fk.jacobian_tool, self.prev)
+        reversing = wall < self.reversal_until
         desired = tracking_twist(self.motion, tcp[:3, 3], Rotation.from_matrix(tcp[:3, :3]),
                                  self.board_tool, self.distance, age, cfg['kp_pos'], cfg['kp_rot'],
                                  cfg['max_lin_vel'], cfg['max_ang_vel'], cfg['ff_gain'],
                                  cfg['max_target_vel_est'])
-        # Keep the physical Cartesian acceleration caps, then apply the shared DLS.
+        # Keep the physical Cartesian acceleration caps, then solve within controller limits.
         dt = min(dt, .05)
         for sl, key in ((slice(0, 3), 'max_lin_acc'), (slice(3, 6), 'max_ang_acc')):
             self.twist[sl] += limit_norm(desired[sl]-self.twist[sl], cfg[key]*dt)
-        dq = joint_velocity(fk.jacobian_tool, self.twist, self.prev, dt)
-        dq = np.clip(dq, -self.kin.max_joint_vel, self.kin.max_joint_vel)
+        cap = np.minimum(self.kin.max_joint_vel, 1.1)
+        dq = bounded_velocity(fk.jacobian_tool, self.twist, self.prev, dt, cap, reversing)
         # One measured cycle, never the Gazebo trajectory interpolation horizon.
-        command = np.clip(q + dt*dq, self.kin.safe_lower, self.kin.safe_upper)
+        command = np.clip(q + dt*dq, lower, upper)
         self.prev = (command-q)/dt
         return command

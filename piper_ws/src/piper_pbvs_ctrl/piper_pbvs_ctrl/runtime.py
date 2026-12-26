@@ -14,7 +14,7 @@ import numpy as np
 from .robot_interface import NAMES, check
 from .vision.observation import Observation
 from .state_monitor import StateMonitor, FrameCache
-from .shadow import Planner, ShadowBackend
+from .shadow import BoundaryPreview, Planner, ShadowBackend
 from .safety.permit import settings, transform, site_policy, confirm
 from .handeye_loader import load_flange_from_camera
 
@@ -115,11 +115,15 @@ def preflight(path, joints=None, config=None, draft=None):
         report['python_can'] = version('python-can')
     except (PackageNotFoundError, ValueError) as exc:
         report['dependency_error'] = str(exc)
+    planning_kin = PiperKinematics()
     if config is not None:
         try:
             cfg = read_settings(config)
             report['shadow_config'] = str(Path(config).expanduser().resolve())
             report['shadow_settings'] = cfg
+            if 'motor_replies' in cfg:
+                planning_kin = kinematics(cfg)
+                report['planning_speed_rad_s'] = planning_kin.max_joint_vel.tolist()
         except errors as exc:
             report['shadow_error'] = str(exc)
     if draft is not None:
@@ -146,7 +150,7 @@ def preflight(path, joints=None, config=None, draft=None):
         report['site_error'] = str(exc)
     if joints is not None:
         try:
-            report['planning_issues'] = PiperKinematics().planning_issues(joints)
+            report['planning_issues'] = planning_kin.planning_issues(joints)
         except ValueError as exc:
             report['joint_error'] = str(exc)
     return report
@@ -162,6 +166,9 @@ def observer(node, args, cfg, camera, stack, link=None, speed=None):
     status = node.create_publisher(String, '/pbvs/runtime/status', 1)
     sink = None
     if args.mode == 'shadow':
+        check(not active, 'shadow cannot own hardware')
+        if planner.alignment:
+            planner.ctrl = BoundaryPreview(planner.kin, camera, cfg)
         file = Path(args.output).expanduser()
         node.get_logger().info('Shadow settings: ' + json.dumps(cfg, sort_keys=True))
         sink = ShadowBackend(stack.enter_context(file.open('x', buffering=1)))
@@ -218,9 +225,13 @@ def observer(node, args, cfg, camera, stack, link=None, speed=None):
             q = monitor.latest(wall)
             record = dict(state='READONLY', q_rad=q.tolist(), stamp=monitor.history[-1][0],
                           image_age_s=wall-obs.stamp if obs else None)
+            preview = False
             if planner and planner.alignment:
                 issues = planner.kin.planning_issues(q)
-                if issues:
+                preview = sink is not None and planner.ctrl.accepts(issues)
+                if preview:
+                    record.update(joints=issues, diagnostic_only=True)
+                elif issues:
                     # Do not integrate references or retain stale targets while waiting.
                     outside = any(issue['kind'] == 'model' for issue in issues)
                     reason = 'outside model limits' if outside else 'outside planning margin'
@@ -237,13 +248,13 @@ def observer(node, args, cfg, camera, stack, link=None, speed=None):
                         raise RuntimeError('lost confirmed target')
                     status.publish(String(data=json.dumps({'state':'WAITING', 'reason':'confirm pose'})))
                     return
-                record.update(state=args.mode.upper(), target=planner.goal,
+                record.update(state="SHADOW_PREVIEW" if preview else args.mode.upper(), target=planner.goal,
                               tcp=planner.kin.forward_kinematics(q).t_base_tool[:3, 3].tolist())
                 if active:
                     check(exchange((ref, obs.stamp-offset, planner.goal))[0] in
                           ('armed','accepted'), 'owner denied')
                 else:
-                    sink.submit(ref)
+                    sink.submit(ref, preview=preview)
                 count += 1
         except ValueError as exc:
             clear(exc)
@@ -303,11 +314,15 @@ def main():
     parser.add_argument('mode', choices=['preflight','readonly','shadow','control','reset','receive'])
     parser.add_argument('--calibration', default=D435_PATH)
     parser.add_argument('--channel')
+    parser.add_argument('--switch-mode', action='store_true',
+                        help='control only: request approved teaching exit and CAN MOVE J')
     parser.add_argument('--joints-rad', type=float, nargs=6)
     parser.add_argument('--site-draft', help='preflight only, never used for control')
     parser.add_argument('--config', help='shadow and observation settings YAML')
     parser.add_argument('--output', help='shadow JSONL output path')
     args = parser.parse_args(remove_ros_args()[1:])
+    if args.switch_mode and args.mode != 'control':
+        parser.error('--switch-mode only applies to control')
     if args.config and args.mode in ('control', 'reset'):
         parser.error('control/reset use only /etc/piper-pbvs/site.yaml, not --config')
     if (args.joints_rad is not None or args.site_draft) and args.mode != 'preflight':
@@ -339,6 +354,8 @@ def main():
         if args.mode in ('control','reset'):
             from .hardware_backend.owner import owner, LATCH
             site, digest = site_policy()
+            if args.switch_mode:
+                check(site.get('allow_mode_switch') is True, 'mode switch not approved')
             cfg = site['settings']
             camera, speed = transform(site['flange_from_optical']), site['speed_percent']
             if args.mode == 'control' and cfg.get('controller') == 'alignment':
@@ -353,11 +370,11 @@ def main():
                     rclpy.spin_once(node, timeout_sec=.05)
                 check(node.count_publishers('/vision/quality') == 1, 'expected one /vision/quality publisher')
                 print('Approved control settings:', json.dumps(cfg, sort_keys=True), flush=True)
-            confirm(site, args.mode.upper())
+            confirm(site, 'SWITCH_AND_CONTROL' if args.switch_mode else args.mode.upper())
             ctx = multiprocessing.get_context('spawn')
             link, child = ctx.Pipe()
             proc = ctx.Process(target=owner, args=(child, digest, time.monotonic()+10,
-                                                   args.mode == 'reset'))
+                                                   args.mode == 'reset', args.switch_mode))
             proc.start()
             child.close()
 
@@ -374,7 +391,7 @@ def main():
             stack.callback(shutdown)
             if args.mode == 'reset':
                 return
-            check(link.poll(site['limits']['stop_timeout']+5), 'owner timeout')
+            check(link.poll(site['limits']['stop_timeout']+(15 if args.switch_mode else 5)), 'owner timeout')
             reply = link.recv()
             check(reply == ('ready',), f'owner unavailable: {reply}')
         else:

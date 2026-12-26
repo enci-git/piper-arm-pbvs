@@ -1,5 +1,7 @@
 # 四色板控制迁移记录 · 2026-12-16
 
+> 本文保留 12 月 16 日的验证范围。12 月 26 日已将反向预测和受限关节求解提取到 [dynamic.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/dynamic.py)。当前控制路径见[系统架构](architecture.md)。
+
 已在 piper_ws/runtime/install 更新 piper_pbvs_ctrl。没有运行实机、连接 CAN 或修改现场许可。旧 ArUco 节点、相机居中模式和离线旧算法保持独立。以下验证仅覆盖软件。
 
 ## 迁移范围

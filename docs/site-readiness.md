@@ -2,6 +2,10 @@
 
 本机工作副本为 `piper_ws/runtime/site.draft.yaml`，不随 Git 发布。该草稿不含运动许可。现有控制程序不自动使能。现场验收按 [教程第 4 节](../TUTORIAL.md#robot) 和 [安全说明](safety.md) 执行。
 
+## 先核对标靶
+
+[影子入口](../scripts/start_shadow.sh) 默认使用 ArUco 582（50 mm），四色板用 `--profile color`。正式控制单独读取 `/etc/piper-pbvs/site.yaml`，不会继承影子选择。核对实际标靶、尺寸、识别模式和配置中的校验信息。见[系统架构](architecture.md)。
+
 ## 已从文件核对或预填
 
 - `calibration_sha256`、`flange_from_optical` 来自本机与工作区内容一致的 PARK 标定，已是 link6 ← 彩色光学系。

@@ -6,6 +6,7 @@ from scipy.spatial.transform import Rotation
 from .robot_interface import RobotInterface, Reference, check
 from .pbvs_controller import PBVSController, PBVSConfig
 from .kinematics import PiperKinematics
+from .controller_limits import ControllerLimits
 from .handeye_loader import make_transform
 from .alignment import Alignment
 from .state_monitor import StateMonitor
@@ -16,9 +17,12 @@ class ShadowBackend(RobotInterface):
     def __init__(self, stream):
         self.stream = stream
 
-    def submit(self, reference):
+    def submit(self, reference, *, preview=False):
         reference.validate()
-        self.stream.write(json.dumps(asdict(reference), allow_nan=False)+'\n')
+        record = asdict(reference)
+        if preview:
+            record['diagnostic_only'] = True
+        self.stream.write(json.dumps(record, allow_nan=False)+'\n')
         self.stream.flush()
 
     def stop(self):
@@ -26,7 +30,28 @@ class ShadowBackend(RobotInterface):
 
 
 def kinematics(cfg):
-    return PiperKinematics(make_transform(cfg['tcp_m'], cfg['tcp_rpy']), max_joint_vel_scale=cfg['joint_scale'])
+    kin = PiperKinematics(make_transform(cfg['tcp_m'], cfg['tcp_rpy']), max_joint_vel_scale=cfg['joint_scale'],
+                           kinematic_model=cfg.get('kinematic_model', 'current'))
+    if 'motor_replies' in cfg:
+        ControllerLimits.decode(cfg['motor_replies']).apply(kin)
+    return kin
+
+
+class BoundaryPreview(Alignment):
+    """Shadow only. Keep measured FK and forbid further outward steps."""
+    def accepts(self, issues):
+        tolerance = np.deg2rad(5.)
+        return bool(issues) and all(
+            (i['joint'] == 'joint2' and -tolerance <= i['angle_rad'] < self.kin.safe_lower[1])
+            or (i['joint'] == 'joint3' and self.kin.safe_upper[2] < i['angle_rad'] <= tolerance)
+            for i in issues)
+
+    def command(self, q, wall, dt):
+        if not self.accepts(self.kin.planning_issues(q)):
+            return super().command(q, wall, dt)
+        # Clipping to the normal margin here would create a multi-degree jump.
+        return self._bounded_command(q, wall, dt, np.minimum(self.kin.safe_lower, q),
+                                     np.maximum(self.kin.safe_upper, q))
 
 
 class Planner:

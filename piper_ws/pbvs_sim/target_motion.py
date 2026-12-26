@@ -33,9 +33,13 @@ def pattern(t, speed):
     if t < 7.:
         return "static_offset", np.array([-.01, .028, .012]), .09
     if t < 17.:
+        if os.getenv("PBVS_CONSTANT") == "1":
+            travel = (t - 7.) * speed
+            offset = .10 - abs((travel + .10) % .40 - .20)
+            return "moving", np.array([-.01, .028 + offset, .012]), .09
         phase = (t - 7.) * speed / .04
         return "moving", np.array([-.01, .028 + .04 * np.sin(phase), .012]), .09
-    if t < 19.5:
+    if t < (18. if os.getenv("PBVS_CONSTANT") == "1" else 19.5):
         return "hidden", np.array([0., .9, .012]), .09
     return "reappeared", np.array([-.01, .028, .012]), .09
 

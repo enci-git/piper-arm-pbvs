@@ -1,6 +1,6 @@
 # PiPER 眼在手视觉伺服
 
-目标是让六轴 PiPER 追踪四色销孔板。Gazebo 和实机四色板规划器共用优化版 PBVS 核心，见[迁移记录](docs/alignment.md)。**已验证范围是离线、ROS 合成输入和 Gazebo。实机运动尚未放行。**
+Gazebo 和实机 alignment 共用 tracking.py 与 dynamic.py。实机支持四色板和 ArUco 582。见[架构、算法差异与许可流程](docs/architecture.md)。**已验证范围是离线、ROS 合成输入和 Gazebo。实机运动尚未放行。**
 
 ## [完整操作教程](TUTORIAL.md)
 
@@ -22,8 +22,8 @@ cd /home/fec/piper-vision-servo
 |---|---|---|
 | Simulation | scripts/simulation.sh | ROS 域 74，Gazebo JointTrajectory |
 | Hardware Readonly | pbvs_runtime readonly | 域 76，仅消费观测并输出状态。硬件接收器 receive 单独启动 |
-| Hardware Shadow | pbvs_runtime shadow | 域 76，候选关节角写入独立 JSONL，无运动发布器 |
-| Hardware Control | pbvs_runtime control | 仅经现场许可与本次交互授权，独立进程执行 MOVE J；无自动使能 |
+| Hardware Shadow | [start_shadow.sh](scripts/start_shadow.sh) | 域 76，默认 ArUco 582，四色板加 `--profile color`。候选只写 JSONL |
+| Hardware Control | [start_control.sh](scripts/start_control.sh) | 仅经现场许可与本次交互授权，独立进程执行 MOVE J；无自动使能 |
 
 不要同时运行旧驱动和新入口，不要把 /joint_states 桥接到硬件。旧版硬件 launch 已退役。历史手眼记录不能直接用于换机后的 D435。
 

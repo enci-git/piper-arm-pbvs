@@ -4,7 +4,7 @@ from pathlib import Path
 import signal
 import time
 from .driver import exclusive, connect, PiperHardwareBackend
-from ..state_monitor import FrameCache
+from ..state_monitor import FrameCache, startup_feedback
 from ..safety.supervisor import SafetySupervisor
 from ..safety.permit import site_policy, validate
 from ..shadow import kinematics
@@ -96,7 +96,7 @@ def serve(line, arm, cache, site, guard, permit, clock=time.monotonic):
             check(ok, 'unconfirmed stop')
 
 
-def owner(line, digest, deadline, reset=False):
+def owner(line, digest, deadline, reset=False, switch=False):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     def terminate(*_):
         raise SystemExit('owner termination requested')
@@ -104,9 +104,24 @@ def owner(line, digest, deadline, reset=False):
     with exclusive(LOCK):
         site, approved = site_policy()
         check(digest == approved and time.monotonic() < deadline, 'stale authorization')
+        check(not switch or (not reset and site.get('allow_mode_switch') is True),
+              'mode switch not approved')
         guard = SafetySupervisor(validate(site), kinematics(site['settings']))
         cache = FrameCache()
         if not reset:
+            import can
+            filters = [dict(can_id=k, can_mask=0x7ff, extended=False)
+                       for k in cache.PAIRS + cache.STATUS]
+            try:
+                with can.Bus(channel=site['channel'], interface='socketcan',
+                             can_filters=filters) as bus:
+                    initial = startup_feedback(bus, site['settings'], guard,
+                                               min(deadline, time.monotonic()+1.), switch=switch)
+                check(time.monotonic() < deadline and site_policy()[1] == digest,
+                      'stale authorization')
+            except (ValueError, OSError, can.CanError) as exc:
+                line.send(('startup_blocked', str(exc)))
+                return
             # A crash, abrupt power loss or normal exit must all require a new manual reset.
             with LATCH.open('x') as f:
                 f.write(digest+'\n')
@@ -114,7 +129,8 @@ def owner(line, digest, deadline, reset=False):
                 os.fsync(f.fileno())
         else:
             check(LATCH.is_file(), 'nothing to reset')
-        arm = connect(site['channel'], cache)
+        legacy = site['settings'].get('kinematic_model') == 'pre_1_6_3'
+        arm = connect(site['channel'], cache, dh_is_offset=0 if legacy else 1)
         try:
             if reset:
                 guard.latch('manual reset')
@@ -125,6 +141,19 @@ def owner(line, digest, deadline, reset=False):
             else:
                 def valid():
                     return LATCH.is_file() and Path('/etc/piper-pbvs/accepted.sha256').read_text().strip() == digest
+                if switch and initial != 'ready':
+                    from .mode import prepare_mode
+
+                    def authorized():
+                        return (time.monotonic() < deadline and not line.poll() and valid()
+                                and site_policy()[1] == digest)
+
+                    try:
+                        prepare_mode(arm, cache, guard, site, initial, authorized, deadline)
+                        check(authorized(), 'mode transition authorization expired')
+                    except Exception as exc:
+                        line.send(('mode_switch_failed', str(exc)))
+                        raise
                 serve(line, arm, cache, site, guard, valid)
         finally:
             arm.DisconnectPort()

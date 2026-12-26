@@ -178,3 +178,98 @@ def test_latched_state_is_visible_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(owner, 'LATCH', latch)
     assert runtime.preflight(CAL)['stop_latched']
     assert latch.is_file()
+
+
+def test_shadow_boundary_preview_is_inward_only():
+    from piper_pbvs_ctrl.shadow import BoundaryPreview
+    plan = planner()
+    q = np.deg2rad([-2.023, -2.237, 4.239, 3.13, 22.756, -10.474])
+    with pytest.raises(ValueError, match='planning margin'):
+        plan.ctrl.command(q, 1., .02)
+    plan.ctrl = BoundaryPreview(plan.kin, plan.ctrl.camera, plan.cfg)
+    for j2, j3, allowed in [(-2, 2, True), (-5, 5, True), (0, 0, True), (-5.001, 0, False),
+                             (0, 5.001, False), (180, 0, False), (0, -170, False)]:
+        pose = q.copy()
+        pose[1:3] = np.deg2rad([j2, j3])
+        assert plan.ctrl.accepts(plan.kin.planning_issues(pose)) == allowed
+    other = q.copy()
+    other[0] = 3.
+    with pytest.raises(ValueError, match='planning margin'):
+        plan.ctrl.command(other, 1., .02)
+    plan.monitor.add(.98, .98, tuple(q))
+    for t in (1., 1.02, 1.04):
+        plan.monitor.add(t, t, tuple(q))
+        ref = plan.step(t, t, Observation(t-.01, (0., 0., .36, 0., 0., 0., 1.)))
+    assert ref.q[1] >= q[1] and ref.q[2] <= q[2]
+    assert np.all(abs(ref.q-q) <= ref.duration*plan.kin.max_joint_vel+1e-10)
+    assert len(plan.kin.planning_issues(q)) == 2
+
+
+def test_firmware_geometry_isolated_from_joint_limits():
+    from piper_pbvs_ctrl.safety.permit import check_model
+    from piper_pbvs_ctrl.kinematics import PiperKinematics
+    cfg = config('shadow.yaml')
+    check_model('S-V1.5-8', cfg)
+    check_model('S-V1.6-3', {'kinematic_model': 'current'})
+    for wrong in ('S-V1.6-3', 'unknown'):
+        with pytest.raises(ValueError):
+            check_model(wrong, cfg)
+    q = np.deg2rad([-1.686, -1.181, 1.637, 3.222, 21.266, -10.3])
+    old, current = planner().kin, PiperKinematics()
+    # SDK 0.6.2 CalFK with dh_is_offset=0 and 1 respectively, in mm.
+    for kin, expected in [(old, [51.2883, .3462, 161.4994]),
+                          (current, [52.2585, .3177, 171.4008])]:
+        pos = kin.forward_kinematics(q).t_base_flange[:3, 3]
+        np.testing.assert_allclose(pos*1000, expected, atol=.12)
+    assert old.planning_issues(q) == current.planning_issues(q)
+
+
+def test_readback_limits_and_mechanical_zero_are_distinct():
+    from types import SimpleNamespace
+    from piper_pbvs_ctrl.controller_limits import ControllerLimits
+    from piper_pbvs_ctrl.kinematics import PiperKinematics
+    rows = config('shadow.yaml')['motor_replies']
+    motors = ControllerLimits.decode(rows)
+    np.testing.assert_allclose(np.rad2deg(motors.lower), [-150, 0, -170, -100, -70, -180])
+    np.testing.assert_allclose(np.rad2deg(motors.upper), [150, 180, 0, 100, 70, 180])
+    b = motors.intersection()
+    assert b.upper[5] == 2.0944
+    site = SimpleNamespace(lower=b.lower, upper=b.upper, velocity=.2)
+    motors.validate_site(site)
+    site.velocity = .201
+    with pytest.raises(ValueError, match='controller speed'):
+        motors.validate_site(site)
+    site.velocity = .1
+    site.lower = b.lower.copy()
+    site.lower[1] = -.04
+    with pytest.raises(ValueError, match='controller angle'):
+        motors.validate_site(site)
+    kin = planner().kin
+    np.testing.assert_allclose(kin.max_joint_vel, [.2]*6)
+    assert PiperKinematics().max_joint_vel[1] > .2
+    q = np.deg2rad([-2.023, -2.237, 4.239, 3.13, 22.756, -10.474])
+    assert [i['joint'] for i in kin.planning_issues(q)] == ['joint2', 'joint3']
+    for bad in [rows[:-1], rows[::-1], ['0000000000000000'] + rows[1:]]:
+        with pytest.raises(ValueError):
+            ControllerLimits.decode(bad)
+
+
+def test_aruco_quality_profile():
+    cfg = settings(config('shadow_aruco.yaml'), hardware=True)
+    data = dict(source='live', stamp=1., state='TRACKING', status='valid', depth_status='valid',
+                frame_id=cfg['frame'], x_m=0., y_m=0., z_m=.4, qx=0., qy=0., qz=0., qw=1.,
+                depth_minus_pnp_mm=0., depth_m=.4, reprojection_px=.2, sync_dt_ms=0.)
+    for field in ('aruco_id','aruco_dict','board_mm','intrinsics_sha256'):
+        data[field] = cfg[field]
+    Observation.parse(data, 1.05, cfg)
+    for change in [dict(aruco_id=581), dict(aruco_dict='other'), dict(board_mm=[49,49]),
+                   dict(depth_minus_pnp_mm=-12.01), dict(state='LOST'), dict(sync_dt_ms=1)]:
+        with pytest.raises(ValueError):
+            Observation.parse(dict(data, **change), 1.05, cfg)
+    with pytest.raises(ValueError):
+        Observation.parse(data, 1.05, config('shadow.yaml'))
+    # The wider diagnostic threshold must not change a stricter site policy.
+    biased = dict(data, depth_minus_pnp_mm=-10.)
+    Observation.parse(biased, 1.05, cfg)
+    with pytest.raises(ValueError):
+        Observation.parse(biased, 1.05, dict(cfg, depth_mm=6.))

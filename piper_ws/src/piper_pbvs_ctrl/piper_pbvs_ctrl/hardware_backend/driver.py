@@ -19,7 +19,7 @@ def exclusive(path):
         os.close(fd)
 
 
-def connect(channel, cache):
+def connect(channel, cache, *, dh_is_offset):
     check(version('piper_sdk') == '0.6.2', 'unaudited SDK')
     from piper_sdk import C_PiperInterface
 
@@ -28,7 +28,7 @@ def connect(channel, cache):
             cache.receive(rx_message)
             super().ParseCANFrame(rx_message)
 
-    arm = Observed(can_name=channel)
+    arm = Observed(can_name=channel, dh_is_offset=dh_is_offset)
     # SDK methods only log failed sends. Check each low-level return in this
     # version-pinned instance. Fail closed if the audited transport changes.
     port = arm._C_PiperInterface__arm_can

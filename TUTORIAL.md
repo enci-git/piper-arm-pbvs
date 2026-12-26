@@ -1,13 +1,15 @@
 # PiPER 视觉伺服操作教程
 
-适用于本机 Ubuntu 22.04、ROS 2 Humble、Python 3.10 和当前四色板运行版。以下每个独立操作默认从项目根目录开始。**不要整页复制执行。第 4 节从只读检查开始，最后的 control 会让机械臂运动。当前没有已验收的现场运动配置。**
+适用于本机 Ubuntu 22.04、ROS 2 Humble、Python 3.10 和当前四色板、ArUco 582 运行版。以下每个独立操作默认从项目根目录开始。**不要整页复制执行。第 4 节从只读检查开始，最后的 control 会让机械臂运动。当前没有已验收的现场运动配置。**
+
+[系统架构与源码索引](docs/architecture.md) 对照自动仿真、面板和实机算法，并说明影子规划与正式运动的区别。
 
 | 目的 | 从这里开始 | 是否连接设备 |
 |---|---|---|
 | 新机安装、编译、查看入口 | [1 环境](#setup) | 否 |
 | 算法测试、轻量 ROS、视觉测试 | [2 离线验证](#offline) | 否 |
 | 交互面板、动态跟随、连续 30 次、复算 | [3 Gazebo](#gazebo) | 否 |
-| 相机、四色板、CAN、只读、影子、运动、停止与复位 | [4 实机](#robot) | 按步骤连接 |
+| 相机、四色板或 ArUco、CAN、只读、影子、运动、停止与复位 | [4 实机](#robot) | 按步骤连接 |
 | 拍照、录包、回放、遮挡实验 | [5 数据](#data) | 采集需要相机 |
 | 旧手眼、ArUco、棋盘格、TF、离线求解 | [6 标定](#calib) | 按步骤连接 |
 | 数据集、训练、ONNX 导出 | [7 模型](#model) | 否 |
@@ -131,13 +133,17 @@ cd /home/fec/piper-vision-servo
 
 | 操作 | 范围与行为 |
 |---|---|
-| 左右、上下、Q/E | 相对初始相机画面横向 ±220 mm、竖向 ±105 mm、深度 ±150 mm，Q 拉近，E 推远 |
-| W/S、A/D、Z/X | 分别减小或增大 X、Y、Z 角，限制为 ±12°、±22°、±90°。相对初始盘面，采用 Rz Ry Rx 顺序，单独调 Z 时绕盘面法线旋转 |
-| 水平往返、圆形 | 横向往返、半径 65 mm 圆周 |
-| 旋转、复合 | 盘面往复 ±60°、三轴平移叠加三轴旋转 |
+| 左右、上下、Q/E | 以初始相机画面为基准，横向、竖向、深度输入上限分别为 ±400、±300、±350 mm，Q 拉近，E 推远 |
+| W/S、A/D、Z/X | 绕初始盘面 X、Y、Z 旋转，输入上限 ±45°、±60°、±160°，采用 Rz Ry Rx 顺序 |
+| 六轴滑块 | 滑动设定目标，按当前速度逐步移动。数字显示已请求的位置，触到逆解边界时回退到上一个可达点 |
+| 水平往返、圆形 | 横向 ±265 mm、半径 105 mm |
+| 旋转、复合 | 盘面往复 ±95°、三轴平移叠加三轴旋转 |
+| 八字、螺旋、随机 | 八字横向 ±205 mm，螺旋深度 0–170 mm，随机路径使用固定种子便于复测 |
 | R、空格 | R 将位置和姿态一起回中，空格停止虚拟目标 |
 
-这些数值是输入上限。默认初姿从中心单轴试算，X 倾斜约 −10.7° 至 +8.6°，Y 倾斜约 ±20°。面板根据 290 mm 悬停目标逐步求逆解，对关节限位保留 0.08 rad 余量，避开腕部第五轴零位附近，目标中心和 TCP 高度须至少 120 mm。组合姿态可能提前触发“已到边界”，可反向移动或回中。此检查不保证全程无碰撞或始终可见。失去视觉时自动停住目标，仍可尝试 R 回中。面板模式仅使用视觉观测估计角速度，真值用于显示与评分。绿色区域对应位置误差小于 5 mm。
+从中心出发，单轴测试端点为横向 −270/+280 mm、竖向 −120/+115 mm、深度 −170/+295 mm，X、Y、Z 旋转分别为 −9/+8°、−19/+19°、−100/+125°。这些端点不能任意组合。运行 `./scripts/simulation.sh scan` 离线扫描各轴逆解边界，`./scripts/simulation.sh range` 在 Gazebo 中驱动面板逐轴往返，再测试组合路径，统计结果在对应 RUN 的 `piper_ws/pbvs_sim/results/metrics.txt`。
+
+面板根据 290 mm 悬停目标逐步求逆解，对关节限位保留 0.08 rad 余量，避开腕部第五轴零位附近，目标中心和 TCP 高度须至少 120 mm。面板接近肘部折叠时自动减速，目标逆解要求 J3 ≥ −2.56 rad，仿真伺服对 J3 另设 −2.76 rad 下界。组合姿态可能提前触发“已到边界”，可反向移动或回中。此检查不保证全程无碰撞或始终可见。失去视觉时自动停住目标，仍可尝试 R 回中。面板模式仅使用视觉观测估计角速度，真值用于显示与评分。绿色区域对应位置误差小于 5 mm。
 
 点击“打开三维视图”启动 gzclient。关闭面板或在启动终端按 Ctrl+C 后等待 STOP_OK。该入口仅结束本次子进程，超时保留会话号供检查，不做全局杀进程。空格只停目标。需要单独查看腕部图像时另开终端。
 
@@ -158,7 +164,7 @@ ros2 run rqt_image_view rqt_image_view
 PBVS_TRANSPORT=default ./scripts/simulation.sh auto
 ```
 
-auto 是 0.1 m/s 峰值正弦、遮挡和重现，probe 是离屏面板的静止、35 mm/s 水平、回中、圆形、旋转、复合、手动 Z 轴负转 90° 和停止。第三条保留原自动传输对照。每次新目录由 RUN= 输出，进入其 piper_ws/pbvs_sim 查看 sim.log、results/metrics.txt、CSV 与预览。probe 记录 Qt 图像更新及 TCP 位置和姿态误差，未测屏幕合成。
+用 `./scripts/simulation.sh constant` 补测沿世界 Y 轴的 0.1 m/s 匀速往返（相对轨迹中心 ±100 mm，10 秒，5 次反向，遮挡 1 秒），结果保存在该 RUN 的 results/metrics.txt。auto 是 0.1 m/s 峰值正弦、遮挡和重现，probe 是离屏面板的静止、35 mm/s 水平、回中、圆形、旋转、复合、手动 Z 轴负转 90° 和停止。第三条保留原自动传输对照。每次新目录由 RUN= 输出，进入其 piper_ws/pbvs_sim 查看 sim.log、results/metrics.txt、CSV 与预览。probe 记录 Qt 图像更新及 TCP 位置和姿态误差，未测屏幕合成。
 
 无 GPU 库时用以下 CPU 推理入口，仍需有效桌面，渲染由系统选择。
 
@@ -241,6 +247,10 @@ python3 -B -m unittest check_panel check_scene
 
 ### 4.1 环境与无设备演练
 
+在仓库根目录运行 `./scripts/start_shadow.sh --check` 可离线检查影子配置和启动命令。接好 D435、确认 can0 已启动且没有其他相机、识别或 CAN 接收进程后，运行 `./scripts/start_shadow.sh`。默认使用 ArUco 582（黑框外边长 50 mm），四色板用 `--profile color`（114 × 80 mm）。该入口一次启动相机、识别、只读反馈和影子规划，替代分别启动这些组件。按 Ctrl+C 退出。候选保存在 `piper_ws/runtime/shadow-*.jsonl`，不会使能或驱动关节。
+
+仅验证算法时，在仓库根目录运行 `./scripts/check_algorithm.sh`。它检查视觉、对准算法和域 98 的合成 ROS 跟随，不读取现场许可。
+
 **每次到现场前先在仓库根目录离线检查。** 下面的脚本不会创建 ROS 节点、打开相机或连接 CAN。它检查运行环境、安装副本、手眼标定、检测器与模型、当前影子参数、现场配置和锁存目录。它不会修改设备状态或颁发运动许可。
 
 ```bash
@@ -292,12 +302,22 @@ ros2 run piper_pbvs_ctrl pbvs_runtime preflight --calibration "$PWD/handeye_ws/c
 3. 使用已批准的现场流程准备 SocketCAN。只在核准连接后用 `ip -details link show type can` 核对接口名称、状态和速率。SDK 0.6.2 中构造函数使用 1 Mbit/s，不能用该数字推断具体硬件的配置。对不上就停止。
 4. 排除旧 piper_single_ctrl、其他 SDK 进程、示教、其他主站、回放和 bridge。新模式不需要 start_single_piper.launch.py。不要照抄历史实验里的使能命令。
 
+### 固件与只读状态核对
+
+本机 PiPER 固件 S-V1.5-8 对应 settings.kinematic_model 为 pre_1_6_3。S-V1.6-3 起对应 current。更换设备或升级后必须核对影子配置与独立现场配置。两套几何只改变 J2、J3 的固定坐标系，不改反馈、限位或标定。固件字段按 S-Vx.y-z 填写。核对 SDK 版本及协议兼容性后再验收。
+
+在确认 CAN 接口并获准接收反馈后，先关闭其他 CAN 进程，再运行 `python3 scripts/inspect_feedback.py --channel can0`。该程序独占接收 5 秒，不发送报文。查看 status_hex、drive_status_hex、joint_deg_range 和 last_planning_issues。按本机 SDK V2，首字节 02 为示教模式，不能用于本项目控制。没有故障位不能证明零点和限位合格。参见 [安全说明](docs/safety.md)。
+
+settings.motor_replies 保存经核对的六条 0x473 原始回包，按 J1 到 J6 排列，每项是带引号的 16 位十六进制字符串。读取角度单位为 0.1°，速度单位为 0.001 rad/s。更换设备、更新固件或修改控制器参数后需要重新核对。现场角度范围必须在控制器与模型的交集内，现场速度不得高于任何关节的上限。回包不证明机械零位正确，也不授予运动许可。越界时保留原始反馈，不能用当前读数作为零点。
+
+正式 control 通过现场许可与确认后，在独占锁内先被动接收两轮独立的关节、状态和六轴驱动报文，检查模式、初姿和现场工作范围。启动前检查失败时返回 startup_blocked，不构造 SDK，也不创建新的运动锁存。已有锁存依然阻止启动。通过后仍需原有停稳、观测与授权检查。不使用旧桥的急停恢复、循环使能、自动抬臂或 /joint_states 指令入口。
+
 ### 4.3 D435 与视觉
 
-终端 A 加载公共环境后启动相机。以下仅代表原项目配置。检查 D435 实际支持的 profile、光学坐标和 CameraInfo。
+终端 A 加载公共环境后启动 D435。默认本机域 76，彩色 1280×720 和深度 640×480 均为 30 FPS，开启深度对齐。核对设备序列号、CameraInfo、同步帧率与时间戳。出现深度启动告警时检查实际同步帧和后续日志，不能只看启动信息。
 
 ```bash
-ros2 launch realsense2_camera rs_launch.py enable_color:=true enable_depth:=true align_depth.enable:=true pointcloud.enable:=false rgb_camera.color_profile:=1280x720x15 depth_module.depth_profile:=640x480x15
+./piper_ws/camera_vision/start_camera.sh
 ```
 
 终端 B 依次检查，hz 用 Ctrl+C 结束。rqt 中选彩色图或 /vision/annotated_image。
@@ -312,6 +332,14 @@ ros2 run rqt_image_view rqt_image_view
 
 仿真与实机使用同一份 `board_pose.py`。仿真保留原色相、邻域和最近点规则。打印板按 20 mm 色块、约 144 mm 板宽设计，结合颜色、连通面积、填充率和关键点距离选中心，拒绝截断、面积悬殊和非凸四边形。两者共用 IPPE、迭代回退、LM 精修、法向与连续性筛选。实机丢失或帧间隔超过 150 ms 后不用旧姿态选解。深度仍用于独立校验。观察 measurements.csv 的 status，`no_detection` 表示检测器无输出，`corner_refinement` 表示未获得四个可信中心，`pnp_rejected` 表示位姿未通过。保留原始 RGB 与对齐深度的录包，带标注的 latest.png 不用于计算准确率。
 
+终端 C 的 ArUco 与四色入口二选一。ID 582 使用 DICT_ARUCO_ORIGINAL 和黑色外框实测边长，示例为 50 mm。由解码后的四角直接解算，沿用板坐标系 X 向右、Y 向下、正 Z 指向板后方。同帧对齐深度和质量信息经 /vision/quality 传入控制器。旧 /aruco/preview/pose 不能直接用于控制。
+
+```bash
+./scripts/observe_vision.sh --aruco-id 582 --width-mm 50 --height-mm 50
+```
+
+ArUco 影子验证在下文 shadow 命令添加 `--config piper_ws/src/piper_pbvs_ctrl/config/shadow_aruco.yaml`。现场 settings 使用 aruco_id、aruco_dict 和相等的 board_mm 两边，移除四色专用的 weights_sha256 和 confidence_gate。正式配置独立验收。识别成功不代表深度检查通过。合成测试可对 shadow_ros.py 添加 --aruco，仅使用隔离域 98。
+
 终端 C 启动四色感知。下例使用历史板中心间距和示例内参，仅用于核验流程，设备更换前后必须按[标定说明](docs/calibration.md)重新确认。
 
 ```bash
@@ -319,7 +347,7 @@ mkdir -p piper_ws/camera_vision/records
 ./scripts/observe_vision.sh --width-mm 114 --height-mm 80 --calibration config/rgb-1280x720.json
 ```
 
-脚本切到 piper_ws/camera_vision，强制深度配对，默认 CPU。检查 `ros2 topic echo /vision/quality --once` 的 source=live、frame_id、state=TRACKING、depth_status=valid、sync_dt_ms=0、stamp 和深度差。图像过期、回放、异常深度、错误坐标系均不应进入控制。记录保存在该目录的 records/时间标签 下。旧 start_camera.sh 和 run_live_view.sh 固定域 0，不要混用。
+脚本切到 piper_ws/camera_vision，强制深度配对，默认 CPU。检查 `ros2 topic echo /vision/quality --once` 的 source=live、frame_id、state=TRACKING、depth_status=valid、sync_dt_ms=0、stamp 和深度差。图像过期、回放、异常深度、错误坐标系均不应进入控制。记录保存在该目录的 records/时间标签 下。仅旧版独立查看器 run_live_view.sh 使用域 0，配套相机用 start_camera.sh --legacy-view，不能与实机流程混用。
 
 ### 4.4 读取机械臂反馈（Readonly）
 
@@ -349,7 +377,9 @@ ros2 run piper_pbvs_ctrl pbvs_runtime shadow \
   --output "$PWD/piper_ws/runtime/shadow-$(date +%Y%m%d-%H%M%S).jsonl"
 ```
 
-若初姿不满足规划范围，影子状态为 WAITING，查看 `reason`、`joints`、`q_rad` 和 `tcp`。不会生成候选或自动抬臂。仅在外部已验证的准备流程完成、收到合规反馈和新的有效观测后重新规划。正式控制在停稳后、发送 ready 前检查初姿，`initial_pose_blocked` 终止本次初始化。锁存和现场复位要求仍然适用。
+alignment 影子模式允许 J2 下界、J3 上界附近的只读预览，最多越过模型零位 5°。此容差仅用于诊断。保留实测角度，越界轴的单步候选只能保持或向规划区内变化。状态为 SHADOW_PREVIEW，JSONL 含 diagnostic_only=true。不能据此判断可执行性或回放，也不会更改零点、正式控制或预检范围。
+
+其他初姿越界时影子状态为 WAITING，查看 `reason`、`joints`、`q_rad` 和 `tcp`。不会生成候选或自动抬臂。仅在外部已验证的准备流程完成、收到合规反馈和新的有效观测后重新规划。正式控制在停稳后、发送 ready 前检查初姿，`initial_pose_blocked` 终止本次初始化。锁存和现场复位要求仍然适用。
 
 也可使用 `ros2 launch piper_pbvs_ctrl observation.launch.py mode:=shadow calibration:="$PWD/handeye_ws/calibrations/piper_d435_eih.calib"`，二选一。记录包含单调时间、关节名、q、rad、duration 和空 speed_percent。检查目标移动方向、首次接近方向、速度和位姿连续性。遮挡后应停止追加记录。不要把日志作为可下发轨迹。日志为空时先看 WAITING。检查结束用 Ctrl+C 各自关闭。禁止用真实运动填补只读验证缺失。
 
@@ -364,6 +394,13 @@ ros2 topic info /vision/quality --verbose
 
 ### 4.6 实机控制、停止与复位（Control）
 
+启动脚本从正式配置读取目标类型、尺寸和切换许可。先用 `./scripts/start_control.sh --check` 离线检查。相机和对应的唯一视觉节点就绪、只读和影子进程退出并完成下文审核后，用 `./scripts/start_control.sh` 进入现场确认。
+
+示教或待机时，仅在现场已批准切换时使用 `--switch-mode`。与 `--check` 合用只核对配置。实际切换沿用独立确认、新反馈与停稳检查，切换成功后接续控制。旧版 4800bd8 的复位、循环使能和自动移到预设姿态不属于此流程。
+
+离线复算工作范围可运行 `python3 scripts/estimate_workspace.py piper_ws/runtime/live-check.moJevN/status`。输入来自完整的 ROS 状态话题记录。输出包含估算 TCP 和规划悬停目标，每侧默认外扩 10 mm。实机路径、工装和制动余量需另行核验。
+
+
 本仓库没有可用的实物运动预设。下述命令是未来现场验收入口，当前不可直接放行。
 
 1. 先完成独立保护、负载、停止距离、故障应对、工作空间、标定与影子验证。确认当前固件的状态字、时间源和 SDK 停止语义。确认仅接受非接触悬停，未实现插入。
@@ -377,7 +414,7 @@ ros2 topic info /vision/quality --verbose
    cat /etc/piper-pbvs/accepted.sha256
    ```
 
-3. 停止 receive、shadow、只读节点及其他控制程序，保留相机和唯一的可信 /vision/quality 发布者。确认编号、固件和期限。控制 owner 独占 SDK，自己采集反馈，无需旧驱动。系统不会自动使能、自动切换至就绪模式或解除急停。只有现场独立流程已确认处于允许的健康 CAN MOVE J 状态、六轴已获许可且停稳，才可能通过预检。无法确认时禁止继续。
+3. 停止 receive、shadow、只读节点及其他控制程序，保留相机和唯一的可信 /vision/quality 发布者。确认编号、固件和期限。控制 owner 独占 SDK，自己采集反馈，无需旧驱动。系统不会自动使能或解除急停。默认要求健康 CAN MOVE J 状态、六轴已获许可且停稳。可选切换的条件与风险见[安全说明](docs/safety.md#可选模式切换)。无法确认时禁止继续。
 4. 获得本次实物运动的独立授权后，使用本地非 root 终端运行 `ros2 run piper_pbvs_ctrl pbvs_runtime control`。核对显示的序列号、通道、固件及倍率，在 30 s 内手动输入一次性确认短语。启动会建立持久锁存。第一份候选仅用于进入授权状态，下一份新指令才有机会执行。**确认后可能发生运动，不再有第二次提示。**
 5. 正常结束用 Ctrl+C。父进程撤销输入，子进程收到退出请求后如已授权则请求 SDK 快速停止，再检查实际反馈。该实现没有经实测的缓停或安全等级。没有 STOP_CONFIRMED 时按未停稳处理，必要时使用现场独立硬件保护。确认实际停稳后再关闭视觉与相机。
 6. 故障或退出后停留锁存。排除原因，确认人员、支撑、设备状态和通讯安全后，另行授权 `ros2 run piper_pbvs_ctrl pbvs_runtime reset`。仅用于停稳复核并归档软件锁存，仍会连接 SDK；不恢复使能、不复位硬件急停、不续跑。没有稳定反馈时禁止手工删除锁存。再次进入控制必须重新授权。

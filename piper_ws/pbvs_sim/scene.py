@@ -22,6 +22,10 @@ OPTICAL_ROTATION = Rotation.from_euler("xyz", [-np.pi / 2, 0, -np.pi / 2])
 DISTANCE = .29
 TCP_OFFSET = np.array([0., 0., .1358])
 TCP_STANDOFF = .29
+# Panel geometry: elbow Jacobian changes sign near J3 = -2.831 rad.
+# Reserve extra travel for tracking lag between the IK preview and servo.
+PANEL_J3_MIN = -2.76
+PANEL_J3_GOAL_MIN = PANEL_J3_MIN + .20
 
 
 def pose_chain(root, angles):

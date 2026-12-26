@@ -38,3 +38,22 @@ for frame in [im,preview]:
         np.testing.assert_array_equal(a.corners,b.corners)
         assert a.confidence == b.confidence
 print('blank:',status,'exported CPU outputs equal; preview detected:',a is not None)
+
+# ArUco corner order must match the alignment controller's optical axes.
+import cv2
+dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_ARUCO_ORIGINAL)
+marker = cv2.aruco.generateImageMarker(dictionary, 582, 100)
+ar = TargetEstimator(dict(width=640, height=480, k=[800,0,320,0,800,240,0,0,1],
+                          d=[0.]*5), None, None, (50,50), aruco_id=582)
+canvas = np.full((480,640,3),255,np.uint8)
+canvas[190:290,270:370] = marker[:,:,None]
+depth = np.full((480,640),400,np.uint16)
+result,_ = ar.measure(canvas, depth, '16UC1', 0.)
+assert result['status']=='valid' and abs(result['depth_minus_pnp_mm']) < 6
+assert abs(result['qw']) > .99 and abs(result['z_m']-.4) < .006
+canvas[190:290,70:170] = marker[:,:,None]
+assert ar.measure(canvas)[0]['status']=='no_detection'
+canvas[190:290,70:170] = 255
+canvas[190:290,270:370] = cv2.aruco.generateImageMarker(dictionary, 581, 100)[:,:,None]
+assert ar.measure(canvas)[0]['status']=='no_detection'
+print('ArUco 582 geometry, duplicate and wrong ID checks passed')

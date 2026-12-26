@@ -19,12 +19,17 @@ from gazebo_msgs.srv import SetEntityState
 from scipy.spatial.transform import Rotation
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from scene import TCP_STANDOFF, TCP_OFFSET, pose_chain
+from scene import TCP_STANDOFF, TCP_OFFSET, pose_chain, PANEL_J3_GOAL_MIN
 
 # Millimetres in the initial optical frame, with screen-up positive.
-LIMIT = np.array([220., 105., 150.])
-ANGLES = np.array([12., 22., 90.])
-RADIUS = 65.
+# Input envelope for combined poses. Workspace.accept checks every interpolated step.
+LIMIT = np.array([400., 300., 350.])
+# Single-axis endpoints from home, in panel coordinates. Not a Cartesian box.
+EXCURSIONS = ((-270, 280), (-120, 115), (-170, 295), (-9, 8), (-19, 19), (-100, 125))
+ANGLES = np.array([45., 60., 160.])
+RADIUS = 105.
+SWEEP = 265.
+PATHS = ('home', 'circle', 'rotate', 'mixed', 'sweep', 'eight', 'helix', 'random')
 TURN = {C.Qt.Key_W: (-1, 0, 0), C.Qt.Key_S: (1, 0, 0),
         C.Qt.Key_A: (0, -1, 0), C.Qt.Key_D: (0, 1, 0),
         C.Qt.Key_Z: (0, 0, -1), C.Qt.Key_X: (0, 0, 1)}
@@ -32,8 +37,9 @@ KEYS = {C.Qt.Key_Left: (-1, 0, 0), C.Qt.Key_Right: (1, 0, 0),
         C.Qt.Key_Up: (0, 1, 0), C.Qt.Key_Down: (0, -1, 0),
         C.Qt.Key_Q: (0, 0, -1), C.Qt.Key_E: (0, 0, 1)}
 MODES = {'stop': '目标静止', 'manual': '手动移动', 'home': '回到中心',
-         'sweep': '水平往返', 'circle': '圆形跟踪', 'edge': '已到边界',
-         'rotate': '盘面旋转', 'mixed': '平移与旋转'}
+         'sweep': '水平往返', 'circle': '圆形跟踪', 'edge': '已到边界 · 反向移动或按 R',
+         'rotate': '盘面旋转', 'mixed': '平移与旋转', 'slider': '滑块定位',
+         'eight': '八字', 'helix': '螺旋', 'random': '随机'}
 
 
 class Motion:
@@ -44,6 +50,8 @@ class Motion:
         self.sweep_speed = 0.
         self.direction = 1
         self.phase = None
+        self.goal = np.zeros(6)
+        self.rng = np.random.default_rng(582)
 
     @staticmethod
     def limited(delta, step):
@@ -61,9 +69,13 @@ class Motion:
                 if np.any((abs(value) >= limit) & (direction != 0)):
                     np.clip(value, -limit, limit, out=value)
                     self.mode = 'edge'
-        elif self.phase is None and self.mode in ('home', 'circle', 'rotate', 'mixed', 'sweep'):
+        elif self.mode == 'slider':
+            self.pos += self.limited(self.goal[:3] - self.pos, step)
+            self.angles += self.limited(self.goal[3:] - self.angles, turn)
+        elif self.phase is None and self.mode in PATHS:
             # Enter automatic paths from a known pose without teleporting.
-            dest = np.array([RADIUS if self.mode == 'circle' else 0., 0., 0.])
+            radius = {'circle': RADIUS, 'helix': 85.}.get(self.mode, 0.)
+            dest = np.array([radius, 0., 0.])
             # Keep translation and tilt coupled on the way back to centre.
             scale = max(1., np.linalg.norm(dest-self.pos) / step, np.linalg.norm(self.angles) / turn)
             self.pos += (dest-self.pos) / scale
@@ -76,9 +88,21 @@ class Motion:
         elif self.mode == 'circle':
             self.phase += step / RADIUS
             self.pos = RADIUS * np.array([np.cos(self.phase), np.sin(self.phase), 0.])
+        elif self.mode == 'eight':
+            self.phase += step / 260
+            self.pos = np.array([205*np.sin(self.phase), 75*np.sin(2*self.phase), 0.])
+        elif self.mode == 'helix':
+            self.phase += step / 96
+            a = self.phase
+            self.pos = np.array([85*np.cos(a), 45*np.sin(a), 85*(1-np.cos(a/2))])
+        elif self.mode == 'random':
+            if self.phase == 0 or np.linalg.norm(self.goal[:3]-self.pos) < .01:
+                self.goal[:3] = self.rng.uniform([-175, -65, -85], [175, 65, 145])
+                self.phase = 1
+            self.pos += self.limited(self.goal[:3] - self.pos, step)
         elif self.mode == 'rotate':
-            self.phase += turn / 60
-            self.angles[2] = 60 * np.sin(self.phase)
+            self.phase += turn / 95
+            self.angles[2] = 95 * np.sin(self.phase)
         elif self.mode == 'mixed':
             self.phase += min(step / 95, turn / 26)
             a = self.phase
@@ -87,13 +111,13 @@ class Motion:
         elif self.mode == 'sweep':
             # Slow down before the end of each sweep instead of reversing instantly.
             acceleration = 300.  # mm/s²
-            remaining = max(0., LIMIT[0] - self.direction * self.pos[0])
+            remaining = max(0., SWEEP - self.direction * self.pos[0])
             self.sweep_speed = min(speed, self.sweep_speed + acceleration * dt,
                                    np.sqrt(2 * acceleration * remaining))
             travel = min(remaining, self.sweep_speed * dt)
             self.pos[0] += self.direction * travel
             if travel >= remaining:
-                self.pos[0] = self.direction * LIMIT[0]
+                self.pos[0] = self.direction * SWEEP
                 self.direction *= -1
                 self.sweep_speed = 0.
 
@@ -115,6 +139,7 @@ class Workspace:
             limits.append([float(joint.find('limit').get(k)) for k in ('lower', 'upper')])
         self.lower, self.upper = np.array(limits).T
         self.lower += .08
+        self.lower[2] = max(self.lower[2], PANEL_J3_GOAL_MIN)
         self.upper -= .08
 
     def accept(self, center, board):
@@ -302,6 +327,19 @@ class Panel(W.QWidget):
         self.angular_text = W.QLabel()
         right.addWidget(self.angular_text)
         right.addWidget(self.angular)
+        self.axes = []
+        controls = W.QGridLayout()
+        right.addLayout(controls)
+        for i, (name, bound) in enumerate(zip(('横', '竖', '深', 'X°', 'Y°', 'Z°'), np.r_[LIMIT, ANGLES])):
+            slider = W.QSlider(C.Qt.Horizontal)
+            slider.setRange(-int(bound), int(bound))
+            low, high = EXCURSIONS[i]
+            slider.setToolTip(f'从中心单轴测试范围 {low} 至 {high}，组合姿态以实时逆解为准')
+            slider.setFocusPolicy(C.Qt.NoFocus)
+            slider.valueChanged.connect(lambda value, axis=i: self.aim(axis, value))
+            controls.addWidget(W.QLabel(name), i % 3, 2*(i//3))
+            controls.addWidget(slider, i % 3, 2*(i//3)+1)
+            self.axes.append(slider)
         grid = W.QGridLayout()
         right.addLayout(grid)
         for key, text, i, j in [(C.Qt.Key_Up,'↑ 上',0,1),(C.Qt.Key_Left,'← 左',1,0),
@@ -323,6 +361,10 @@ class Panel(W.QWidget):
         for mode in ('sweep', 'circle', 'rotate', 'mixed'):
             auto.addWidget(self.button({'circle':'圆形', 'rotate':'旋转', 'mixed':'复合'}.get(mode, MODES[mode]), mode))
         right.addLayout(auto)
+        extra = W.QHBoxLayout()
+        for mode in ('eight', 'helix', 'random'):
+            extra.addWidget(self.button(MODES[mode], mode))
+        right.addLayout(extra)
         stop = self.button('停止目标   Space', 'stop')
         stop.setObjectName('stop')
         right.addWidget(stop)
@@ -345,6 +387,12 @@ class Panel(W.QWidget):
         self.motion.mode = mode
         self.motion.sweep_speed = 0.
         self.motion.phase = None
+
+    def aim(self, axis, value):
+        if self.motion.mode != 'slider':
+            self.select('slider')
+            self.motion.goal = np.r_[self.motion.pos, self.motion.angles]
+        self.motion.goal[axis] = value
 
     def press(self, key):
         self.keys.add(key)
@@ -391,7 +439,11 @@ class Panel(W.QWidget):
         if not ready or (not live and m.mode != 'home'):
             self.select('stop')
         elif dt and self.pending is None:
-            m.advance(dt, self.speed.value(), self.keys, self.angular.value())
+            # Slow the target before the elbow folds. At the edge a small
+            # Cartesian increment can require a large joint displacement.
+            reserve = n.workspace.q[2] - PANEL_J3_GOAL_MIN
+            pace = np.clip(reserve / .45, .18, 1.)
+            m.advance(dt * pace, self.speed.value(), self.keys, self.angular.value())
             request = np.r_[m.pos, m.angles]
             if not np.array_equal(request, self.sent):
                 self.pending = n.move(m.pos, m.angles)
@@ -409,7 +461,12 @@ class Panel(W.QWidget):
         if now - self.last_draw < .045:
             return
         self.last_draw = now
-        self.status.setText('腕部相机   /   ' + ('等待仿真' if not ready else '视觉跟踪中' if live else '等待目标识别'))
+        if m.mode != 'slider':
+            for slider, value in zip(self.axes, np.r_[m.pos, m.angles]):
+                if not slider.isSliderDown():
+                    with C.QSignalBlocker(slider):
+                        slider.setValue(round(value))
+        self.status.setText('腕部相机   /   ' + ('等待仿真' if not ready else '视觉跟踪中' if live else '目标丢失 · 按 R 回中'))
         self.mode.setText('目标控制   /   ' + MODES[m.mode])
         self.coords.setText('指令偏移   横 {:+.0f}   竖 {:+.0f}   深 {:+.0f} mm\n绕轴角度   X {:+.1f}°   Y {:+.1f}°   Z {:+.1f}°'.format(*m.pos, *m.angles))
         self.angular_text.setText(f'角速度上限   {self.angular.value()} °/s')
