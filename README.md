@@ -23,7 +23,7 @@ cd /home/fec/piper-vision-servo
 | Simulation | scripts/simulation.sh | ROS 域 74，Gazebo JointTrajectory |
 | Hardware Readonly | pbvs_runtime readonly | 域 76，仅消费观测并输出状态。硬件接收器 receive 单独启动 |
 | Hardware Shadow | [start_shadow.sh](scripts/start_shadow.sh) | 域 76，默认 ArUco 582，四色板加 `--profile color`。候选只写 JSONL |
-| Hardware Control | [start_control.sh](scripts/start_control.sh) | 仅经现场许可与本次交互授权，独立进程执行 MOVE J；无自动使能 |
+| Hardware Control | [start_control.sh](scripts/start_control.sh) | 仅经现场许可与本次交互授权，独立进程执行 MOVE J；默认不使能，显式 --initialize 例外 |
 
 不要同时运行旧驱动和新入口，不要把 /joint_states 桥接到硬件。旧版硬件 launch 已退役。历史手眼记录不能直接用于换机后的 D435。
 

@@ -89,15 +89,16 @@ D435 → vision.py → /vision/quality ─┐
 
 ## 6. 谁决定机械臂能不能动
 
-项目软件许可、PiPER 电机使能和示教模式是三个独立条件。配置审批通过并不会自动使能电机。
+项目软件许可、PiPER 电机使能和示教模式是三个独立条件。配置检查通过并不会自动使能电机。
 
 | 阶段 | 代码及检查 |
 |---|---|
-| ① 正式配置 | [safety/permit.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/safety/permit.py) 的 `validate` 核对设备、固件、有效期、标定、视觉、控制及运动限制。正式控制只读 `/etc/piper-pbvs/site.yaml`，不接受影子 YAML 覆盖 |
-| ② 配置审批 | `site_policy` 检查目录和文件归属、写权限、文件类型，比较配置内容的 SHA256 与 `/etc/piper-pbvs/accepted.sha256`。配置修改后需重新审核 |
+| ① 正式配置 | [safety/permit.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/safety/permit.py) 的 `validate` 核对设备、固件、标定、视觉、控制及运动限制。正式控制只读 `/etc/piper-pbvs/site.yaml`，不接受影子 YAML 覆盖 |
+| ② 本机配置 | 只读取 site.yaml，检查目录、归属及权限。启动时自动计算配置摘要，运行中内容变化会中止控制。不再要求独立审批文件或许可期限 |
 | ③ 本次确认 | `confirm` 要求非 root 本地交互终端，在 30 秒内输入包含动作、序列号和随机内容的确认短语 |
-| ④ 控制权和反馈 | [hardware_backend/owner.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/hardware_backend/owner.py) 独占本机锁，再核对许可和启动反馈，管理 SDK 实例、私有管道、许可有效期及停稳确认 |
-| ⑤ 模式切换 | [hardware_backend/mode.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/hardware_backend/mode.py) 仅在配置允许且显式请求时处理。示教状态请求结束拖动，待机状态请求 CAN MOVE J，每一步等新反馈确认。不会自行使能或恢复急停 |
+| ④ 控制权和反馈 | [hardware_backend/owner.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/hardware_backend/owner.py) 独占本机锁，再核对许可和启动反馈，管理 SDK 实例、私有管道、配置一致性及停稳确认 |
+| ⑤ 模式切换 | [hardware_backend/mode.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/hardware_backend/mode.py) 正式控制在配置允许且人工确认后自动判断。示教状态请求结束拖动，待机状态请求 CAN MOVE J，每一步等新反馈确认。不会自行使能或恢复急停 |
+| 可选回位 | `hardware_backend/initialize.py` 仅在正式控制显式指定 `--initialize` 并人工确认后执行。检查六轴状态，按需使能，确认 CAN 模式和停稳，回到 4800bd8 初姿后再进入跟随。仅通过模拟测试 |
 | ⑥ 每条指令 | [safety/supervisor.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/safety/supervisor.py) 检查图像和反馈时效、工作空间、目标突跳、关节限位、跟随误差、单步位移、速度、加速度、加加速度及心跳。对量化关节目标及路径采样点做检查 |
 | ⑦ 硬件发送 | [hardware_backend/driver.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/hardware_backend/driver.py) 的 `submit` 在监督通过后调用 SDK 的 MotionCtrl_2 和 JointCtrl。停止时总线可用才可请求 EmergencyStop |
 | ⑧ 停止锁存 | owner 在正式会话启动时创建 `/var/lib/piper-pbvs/stop.lock`。正常退出或异常中断后仍保留。再次启动前按[复位流程](safety.md)确认停稳，reset 本身也会连接 SDK |
@@ -108,7 +109,7 @@ D435 → vision.py → /vision/quality ─┐
 
 - 同步前的仿真快照为本地 Git 标签 `sim-20261226-accept-30of30`，对应连续验收 30/30。同步后另一次 auto 平均位置误差 1.823 mm，最大 8.832 mm。这次 auto 没有重新完成 30 次验收。
 - 同步后控制包 81 项、仿真单元 8 项及两种标靶的隔离 ROS 影子回归通过。尚未用真实机械臂验证模式切换、跟随和停止。
-- 截至文档更新，影子默认是黑框外边长 50 mm 的 ArUco 582，正式配置仍为 114 × 80 mm 四色板。正式参数尚有空值，审批记录缺失。应先确认实际标靶并统一配置。
+- 截至文档更新，影子默认是黑框外边长 50 mm 的 ArUco 582，正式配置仍为 114 × 80 mm 四色板。正式参数尚有空值。应先确认实际标靶并统一配置。
 - 接机后先核对初始关节、夹爪中心、板法向、安装和工作范围，再用影子测试确认方向和观测时效。正式测试前仍需完成现场复核与许可。影子数据无法测得实际闭环跟随误差。
 
 ## 数据契约

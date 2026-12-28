@@ -291,7 +291,7 @@ piper_ws/pbvs_sim/.venv/bin/python -B tests/regression/board_pose_test.py
 ros2 run piper_pbvs_ctrl pbvs_runtime preflight --calibration "$PWD/handeye_ws/calibrations/piper_d435_eih.calib" --joints-rad 0 0 0 0 0 0
 ```
 
-六个零只用于复现边界，预期退出码为 1。省略 `--joints-rad` 仅查文件和锁存，不读取真实关节。输入值依次为 J1～J6 的弧度值。`model` 表示超出模型，`margin` 表示落在规划余量内。零位时 J2、J3 距模型边界不足 0.05 rad。若有已核准的现场配置，还会检查输入关节及 TCP 的现场范围。任何预检结果都不授权运动。缺少 /etc/piper-pbvs 时仍可进行纯视觉和已获准的影子验证。
+普通跟随预检输入六个零时预期退出码为 1。仅离线核对零位回位路径时，运行 `./scripts/check_runtime.sh --initialize --joints-rad 0 0 0 0 0 0`。省略 `--joints-rad` 仅查文件和锁存，不读取真实关节。输入值依次为 J1～J6 的弧度值。`model` 表示超出模型，`margin` 表示落在规划余量内。零位时 J2、J3 距模型边界不足 0.05 rad。若有已核准的现场配置，还会检查输入关节及 TCP 的现场范围。任何预检结果都不授权运动。缺少 /etc/piper-pbvs 时仍可进行纯视觉和已获准的影子验证。
 
 合成 ROS 测试中看到 shadow candidates 及 loss inhibits recording，说明候选产生且无效观测后停止记录。不得将合成测试发布到运行中的实物域。
 
@@ -306,7 +306,7 @@ ros2 run piper_pbvs_ctrl pbvs_runtime preflight --calibration "$PWD/handeye_ws/c
 
 本机 PiPER 固件 S-V1.5-8 对应 settings.kinematic_model 为 pre_1_6_3。S-V1.6-3 起对应 current。更换设备或升级后必须核对影子配置与独立现场配置。两套几何只改变 J2、J3 的固定坐标系，不改反馈、限位或标定。固件字段按 S-Vx.y-z 填写。核对 SDK 版本及协议兼容性后再验收。
 
-在确认 CAN 接口并获准接收反馈后，先关闭其他 CAN 进程，再运行 `python3 scripts/inspect_feedback.py --channel can0`。该程序独占接收 5 秒，不发送报文。查看 status_hex、drive_status_hex、joint_deg_range 和 last_planning_issues。按本机 SDK V2，首字节 02 为示教模式，不能用于本项目控制。没有故障位不能证明零点和限位合格。参见 [安全说明](docs/safety.md)。
+在确认 CAN 接口并获准接收反馈后，先关闭其他 CAN 进程，再运行 `python3 scripts/inspect_feedback.py --channel can0`。该程序独占接收 5 秒，不发送报文。查看 status_hex、drive_status_hex、joint_deg_range 和 last_planning_issues。按本机 SDK V2，首字节 02 为示教模式，须确认退出后才能启动跟随。查看 startup_diagnostics 了解各关节角度、限位、规划余量及反馈延迟。estimated_move_seconds 是按最后一帧估算的回位时间，不代表已检查碰撞或已获准运动。没有故障位不能证明零点和限位合格。参见 [安全说明](docs/safety.md)。
 
 settings.motor_replies 保存经核对的六条 0x473 原始回包，按 J1 到 J6 排列，每项是带引号的 16 位十六进制字符串。读取角度单位为 0.1°，速度单位为 0.001 rad/s。更换设备、更新固件或修改控制器参数后需要重新核对。现场角度范围必须在控制器与模型的交集内，现场速度不得高于任何关节的上限。回包不证明机械零位正确，也不授予运动许可。越界时保留原始反馈，不能用当前读数作为零点。
 
@@ -377,7 +377,7 @@ ros2 run piper_pbvs_ctrl pbvs_runtime shadow \
   --output "$PWD/piper_ws/runtime/shadow-$(date +%Y%m%d-%H%M%S).jsonl"
 ```
 
-alignment 影子模式允许 J2 下界、J3 上界附近的只读预览，最多越过模型零位 5°。此容差仅用于诊断。保留实测角度，越界轴的单步候选只能保持或向规划区内变化。状态为 SHADOW_PREVIEW，JSONL 含 diagnostic_only=true。不能据此判断可执行性或回放，也不会更改零点、正式控制或预检范围。
+alignment 影子模式允许 J2 下界、J3 上界附近的只读预览，J2 最低 −3°、J3 最高 +6°。此容差仅用于诊断。保留实测角度，越界轴的单步候选只能保持或向规划区内变化。状态为 SHADOW_PREVIEW，JSONL 含 diagnostic_only=true。不能据此判断可执行性或回放，也不会更改零点、正式控制或预检范围。
 
 其他初姿越界时影子状态为 WAITING，查看 `reason`、`joints`、`q_rad` 和 `tcp`。不会生成候选或自动抬臂。仅在外部已验证的准备流程完成、收到合规反馈和新的有效观测后重新规划。正式控制在停稳后、发送 ready 前检查初姿，`initial_pose_blocked` 终止本次初始化。锁存和现场复位要求仍然适用。
 
@@ -396,7 +396,13 @@ ros2 topic info /vision/quality --verbose
 
 启动脚本从正式配置读取目标类型、尺寸和切换许可。先用 `./scripts/start_control.sh --check` 离线检查。相机和对应的唯一视觉节点就绪、只读和影子进程退出并完成下文审核后，用 `./scripts/start_control.sh` 进入现场确认。
 
-示教或待机时，仅在现场已批准切换时使用 `--switch-mode`。与 `--check` 合用只核对配置。实际切换沿用独立确认、新反馈与停稳检查，切换成功后接续控制。旧版 4800bd8 的复位、循环使能和自动移到预设姿态不属于此流程。
+当 `allow_mode_switch: true` 时，正式控制在人工确认后自动识别示教、待机及 CAN MOVE J 状态，无需另加 `--switch-mode`。已就绪时不重复切换。`--check` 仅离线核对配置。实际切换沿用独立确认、新反馈与停稳检查，切换成功后接续控制。普通启动不执行使能或回位。旧版的急停复位和循环使能不沿用。
+
+**零位与跟随的区别**。仅显式初始化允许 J2 从 0° 下界、J3 从 0° 上界向规划区内运动。六轴反馈必须满足现场和模型限位，所有阶段均检查 TCP 范围。J2 负值或 J3 正值不能视为零。到位并停稳后恢复普通跟随检查。只读报告中 `initialization_issues` 是回位检查，`last_planning_issues` 是普通跟随检查。
+
+**可选初始化（仅模拟反馈验证）**。离线检查运行 `./scripts/start_control.sh --initialize --check`。实际控制入口加 `--initialize` 后先只读检查 CAN。J2、J3 在只读预览窗口内但未进入规划区时，六轴未使能且连续 2 秒未进入规划区就报告实测角度并退出。整个只读反馈检查最多等待 10 秒，不创建本次运动锁存，不请求使能。等待期间可按 Ctrl+C 退出。断流、故障、混合使能或超出预览窗口时停止。合规且停稳、回位路径采样通过后，才要求 ENABLE_MOVE_AND_TRACK 本地确认。确认后重新核对初姿。确认后可能在识别到目标之前就运动，回位后直接接续跟随。须先核对初姿、安装、全路径净空、负载、支撑和独立急停。视觉发布者必须已经就绪。不要和影子接收器同时启动。
+
+目标来自 4800bd8 的 READY_POSE，六轴弧度为 [0, 1, -0.95, 0, 0.65, 0]。仅当六轴均为健康未使能且处于待机或 CAN 就绪时单次请求使能，已使能则跳过。若六轴均未使能且处于静止示教模式，先核对初姿、采样路径及切换权限，单次请求退出示教。等待新的待机或 CAN 就绪反馈并重新确认停稳，才允许请求使能。混合驱动状态、退出超时、越界和故障均阻止自动回位。切换模式后按新反馈确认停稳。五次插值根据起点计算时长，关节速度目标不超过 0.08 rad/s，SDK 百分比不超过 5%。程序检查采样 TCP 和关节限位，无法确认无碰撞。失败后检查锁存并按现场流程处理，不会自动解除急停。
 
 离线复算工作范围可运行 `python3 scripts/estimate_workspace.py piper_ws/runtime/live-check.moJevN/status`。输入来自完整的 ROS 状态话题记录。输出包含估算 TCP 和规划悬停目标，每侧默认外扩 10 mm。实机路径、工装和制动余量需另行核验。
 
@@ -404,17 +410,16 @@ ros2 topic info /vision/quality --verbose
 本仓库没有可用的实物运动预设。下述命令是未来现场验收入口，当前不可直接放行。
 
 1. 先完成独立保护、负载、停止距离、故障应对、工作空间、标定与影子验证。确认当前固件的状态字、时间源和 SDK 停止语义。确认仅接受非接触悬停，未实现插入。
-2. 由独立复核人员依据 piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml 创建 /etc/piper-pbvs/site.yaml。所有 null 必须实测填写。审核原始字节及设备后由另一名有权人员在同目录的 accepted.sha256 中登记 64 位小写 SHA256 纯摘要。目录与两文件必须属 root、禁止组和其他用户写入、禁止符号链接。服务账号需有 /var/lib/piper-pbvs 的创建和归档权限。不得用 sudo 运行控制节点。具体文件授权由现场管理。摘要防误改，不是身份签名。
-   当前模板包含旧标定的 calibration_sha256 与换算矩阵。PARK 新标定使用彩色光学系，不再追加光学变换。现场须独立复核同一文件的摘要和 flange_from_optical 矩阵，更新经审核的现场配置并重新验收。核对板尺寸、相机内参和模型摘要、置信度、TCP、悬停距离、速度、关节及工作空间限制。默认影子限速 0.06 m/s 低于任务书动态目标，不能直接当作实物许可。以下只查询文件，不生成批准摘要。
+2. 参照 piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml 填写 /etc/piper-pbvs/site.yaml，核实设备、标定和运动范围。无需审批文件或有效期，旧配置中的 expires_unix 会被忽略。目录与配置必须属 root，禁止组及其他用户写入，不允许符号链接。运行账号需有 /var/lib/piper-pbvs 的创建和归档权限。用普通用户启动，现场确认后才会进入控制流程。
+   当前模板包含旧标定的 calibration_sha256 与换算矩阵。PARK 新标定使用彩色光学系，不再追加光学变换。现场须独立复核同一文件的摘要和 flange_from_optical 矩阵，更新经审核的现场配置并重新验收。核对板尺寸、相机内参和模型摘要、置信度、TCP、悬停距离、速度、关节及工作空间限制。默认影子限速 0.06 m/s 低于任务书动态目标，不能直接当作实物许可。以下只查询文件。
 
    ```bash
    cat piper_ws/src/piper_pbvs_ctrl/config/site.template.yaml
    sha256sum handeye_ws/calibrations/piper_d435_eih.calib ~/.ros2/easy_handeye2/calibrations/piper_d435_eih.calib
    sha256sum /etc/piper-pbvs/site.yaml
-   cat /etc/piper-pbvs/accepted.sha256
    ```
 
-3. 停止 receive、shadow、只读节点及其他控制程序，保留相机和唯一的可信 /vision/quality 发布者。确认编号、固件和期限。控制 owner 独占 SDK，自己采集反馈，无需旧驱动。系统不会自动使能或解除急停。默认要求健康 CAN MOVE J 状态、六轴已获许可且停稳。可选切换的条件与风险见[安全说明](docs/safety.md#可选模式切换)。无法确认时禁止继续。
+3. 停止 receive、shadow、只读节点及其他控制程序，保留相机和唯一的可信 /vision/quality 发布者。确认编号和固件。控制 owner 独占 SDK，自己采集反馈，无需旧驱动。系统不自动解除急停，普通控制不自动使能。默认要求健康 CAN MOVE J 状态、六轴已获许可且停稳。可选切换的条件与风险见[安全说明](docs/safety.md#可选模式切换)。无法确认时禁止继续。
 4. 获得本次实物运动的独立授权后，使用本地非 root 终端运行 `ros2 run piper_pbvs_ctrl pbvs_runtime control`。核对显示的序列号、通道、固件及倍率，在 30 s 内手动输入一次性确认短语。启动会建立持久锁存。第一份候选仅用于进入授权状态，下一份新指令才有机会执行。**确认后可能发生运动，不再有第二次提示。**
 5. 正常结束用 Ctrl+C。父进程撤销输入，子进程收到退出请求后如已授权则请求 SDK 快速停止，再检查实际反馈。该实现没有经实测的缓停或安全等级。没有 STOP_CONFIRMED 时按未停稳处理，必要时使用现场独立硬件保护。确认实际停稳后再关闭视觉与相机。
 6. 故障或退出后停留锁存。排除原因，确认人员、支撑、设备状态和通讯安全后，另行授权 `ros2 run piper_pbvs_ctrl pbvs_runtime reset`。仅用于停稳复核并归档软件锁存，仍会连接 SDK；不恢复使能、不复位硬件急停、不续跑。没有稳定反馈时禁止手工删除锁存。再次进入控制必须重新授权。
@@ -574,3 +579,13 @@ python3 -m venv --system-site-packages "$work/venv"
 | 论文统计 | [逐次结果](docs/regression/accept-20261216.txt) 和 [软件验证](docs/alignment.md)。不要混用仿真、理想闭环和实测数据 |
 
 补充资料见[参数表](docs/parameter_tuning.md)、[故障表](docs/troubleshooting.md)、[架构](docs/architecture.md)和[安全边界](docs/safety.md)。
+
+### 离线复核历史开机姿态
+
+在仓库根目录执行以下命令，只读取已有的静止记录，不打开 CAN。旧记录没有末帧时，仅在六轴各自的最小值与最大值完全一致时使用该姿态。
+
+```bash
+python3 scripts/inspect_feedback.py --channel can0 --recorded piper_ws/runtime/field.Kd25JKgA/standby-check.json
+```
+
+开机只读预览窗口允许 J2 到 −3°、J3 到 +6°。在窗口内但超出正常规划范围时，offline_path_check 对起点至 READY_POSE 的关节直线等距采样，包含两端。计数代表几何采样点，不是持续时间、实测运动或碰撞检查。发现越界返回非零状态，不会发送任何指令。

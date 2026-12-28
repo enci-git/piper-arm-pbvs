@@ -87,7 +87,7 @@ def check_draft(site, path):
             yield prefix.rstrip('.')
 
     check(isinstance(site, dict), 'expected site mapping')
-    fields = list(missing(site))
+    fields = [key for key in missing(site) if key != 'expires_unix']
     check(not fields, 'unset: ' + ', '.join(fields))
     validate(site)
     if site['settings'].get('controller') == 'alignment':
@@ -150,7 +150,9 @@ def preflight(path, joints=None, config=None, draft=None):
         report['site_error'] = str(exc)
     if joints is not None:
         try:
+            from .kinematics import describe_start
             report['planning_issues'] = planning_kin.planning_issues(joints)
+            report['startup_diagnostics'] = describe_start(planning_kin, joints)
         except ValueError as exc:
             report['joint_error'] = str(exc)
     return report
@@ -306,6 +308,12 @@ def passive(node, args, cfg, stack):
     node.create_timer(.005, poll)
 
 
+def startup_switch(mode, site, requested=False):
+    enabled = mode == 'control' and site.get('allow_mode_switch') is True
+    check(not requested or enabled, 'mode switch not approved')
+    return enabled
+
+
 def main():
     import rclpy
     from rclpy.utilities import remove_ros_args
@@ -314,6 +322,7 @@ def main():
     parser.add_argument('mode', choices=['preflight','readonly','shadow','control','reset','receive'])
     parser.add_argument('--calibration', default=D435_PATH)
     parser.add_argument('--channel')
+    parser.add_argument('--initialize', action='store_true', help='enable and move to ready before control')
     parser.add_argument('--switch-mode', action='store_true',
                         help='control only: request approved teaching exit and CAN MOVE J')
     parser.add_argument('--joints-rad', type=float, nargs=6)
@@ -321,6 +330,8 @@ def main():
     parser.add_argument('--config', help='shadow and observation settings YAML')
     parser.add_argument('--output', help='shadow JSONL output path')
     args = parser.parse_args(remove_ros_args()[1:])
+    if args.initialize and args.mode not in ('control', 'preflight'):
+        parser.error('--initialize requires control or offline preflight')
     if args.switch_mode and args.mode != 'control':
         parser.error('--switch-mode only applies to control')
     if args.config and args.mode in ('control', 'reset'):
@@ -338,7 +349,25 @@ def main():
                                      'config/shadow.yaml')
     if args.mode == 'preflight':
         report = preflight(args.calibration, args.joints_rad, args.config, args.site_draft)
-        print(json.dumps(report, indent=2))
+        if args.initialize and not report.get('site_error'):
+            try:
+                from .hardware_backend.initialize import validate_goal, plan
+                from .shadow import kinematics
+                from .safety.supervisor import SafetySupervisor
+                from .safety.permit import validate
+                site, _ = site_policy()
+                guard = SafetySupervisor(validate(site), kinematics(site['settings']))
+                report['ready_rad'] = validate_goal(guard).tolist()
+                if args.joints_rad is not None:
+                    from .kinematics import initialization_issues, describe_start
+                    q = np.asarray(args.joints_rad)
+                    report['tracking_issues_at_start'] = guard.kin.planning_issues(q)
+                    report['planning_issues'] = initialization_issues(guard.kin, q)
+                    report['startup_diagnostics'] = describe_start(guard.kin, q, guard.limits, initialize=True)
+                    _, report['estimated_move_seconds'] = plan(guard, q)
+            except (ValueError, KeyError, OSError) as exc:
+                report['initialization_error'] = str(exc)
+        print(json.dumps(report, indent=2, ensure_ascii=False))
         return int(bool(report.get('planning_issues') or report.get('stop_latched')
                         or any(key.endswith('_error') for key in report)))
     check(os.environ.get('ROS_DOMAIN_ID') == '76' and os.environ.get('ROS_LOCALHOST_ONLY') == '1',
@@ -354,8 +383,7 @@ def main():
         if args.mode in ('control','reset'):
             from .hardware_backend.owner import owner, LATCH
             site, digest = site_policy()
-            if args.switch_mode:
-                check(site.get('allow_mode_switch') is True, 'mode switch not approved')
+            args.switch_mode = startup_switch(args.mode, site, args.switch_mode)
             cfg = site['settings']
             camera, speed = transform(site['flange_from_optical']), site['speed_percent']
             if args.mode == 'control' and cfg.get('controller') == 'alignment':
@@ -369,12 +397,28 @@ def main():
                 while node.count_publishers('/vision/quality') == 0 and time.monotonic() < end:
                     rclpy.spin_once(node, timeout_sec=.05)
                 check(node.count_publishers('/vision/quality') == 1, 'expected one /vision/quality publisher')
-                print('Approved control settings:', json.dumps(cfg, sort_keys=True), flush=True)
-            confirm(site, 'SWITCH_AND_CONTROL' if args.switch_mode else args.mode.upper())
+                print('Local control settings:', json.dumps(cfg, sort_keys=True), flush=True)
+            action = 'SWITCH_AND_CONTROL' if args.switch_mode else args.mode.upper()
+            if args.initialize:
+                from .hardware_backend.initialize import READY
+                from .hardware_backend.start_wait import passive_start
+                from .hardware_backend.owner import LOCK
+                try:
+                    passive_start(site, LOCK)
+                except (ValueError, OSError) as exc:
+                    print(f'启动前只读检查失败：{exc}', file=sys.stderr)
+                    return 1
+                rclpy.spin_once(node, timeout_sec=.05)
+                check(node.count_publishers('/vision/quality') == 1, 'vision publisher changed')
+                check(site_policy()[1] == digest and not os.path.lexists(LATCH),
+                      'configuration or stop latch changed while waiting')
+                print('Automatic enable and joint move to', READY, 'rad before visual tracking', flush=True)
+                action = 'ENABLE_MOVE_AND_TRACK'
+            confirm(site, action)
             ctx = multiprocessing.get_context('spawn')
             link, child = ctx.Pipe()
             proc = ctx.Process(target=owner, args=(child, digest, time.monotonic()+10,
-                                                   args.mode == 'reset', args.switch_mode))
+                                                   args.mode == 'reset', args.switch_mode, args.initialize))
             proc.start()
             child.close()
 
@@ -393,6 +437,12 @@ def main():
                 return
             check(link.poll(site['limits']['stop_timeout']+(15 if args.switch_mode else 5)), 'owner timeout')
             reply = link.recv()
+            end = time.monotonic() + 70
+            while args.initialize and reply == ('initializing',):
+                check(time.monotonic() < end, 'initialization timeout')
+                link.send(('continue',))
+                check(link.poll(3 + site['limits']['stop_timeout']), 'initialization feedback timeout')
+                reply = link.recv()
             check(reply == ('ready',), f'owner unavailable: {reply}')
         else:
             cfg = read_settings(args.config)

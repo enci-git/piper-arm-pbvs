@@ -38,7 +38,7 @@ prepare() {
 prepare "$policy" "$privileged" "$privileged_group" 0755
 prepare "$state" "$owner" "$group" 0700
 [[ -w "$state" && -x "$state" ]] || { echo "No access to $state" >&2; exit 1; }
-for file in "$policy/site.yaml" "$policy/accepted.sha256" "$state/stop.lock"; do
+for file in "$policy/site.yaml" "$state/stop.lock"; do
     if [[ -e "$file" || -L "$file" ]]; then
         echo "Existing file preserved. Stop for review: $file" >&2
         exit 1

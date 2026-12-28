@@ -37,14 +37,18 @@ def kinematics(cfg):
     return kin
 
 
+def preview_only(kin, issues):
+    """Diagnostic window, never permission to actuate."""
+    j2_min, j3_max = np.deg2rad([-3., 6.])
+    return bool(issues) and all(
+        (i['joint'] == 'joint2' and j2_min <= i['angle_rad'] < kin.safe_lower[1])
+        or (i['joint'] == 'joint3' and kin.safe_upper[2] < i['angle_rad'] <= j3_max)
+        for i in issues)
+
 class BoundaryPreview(Alignment):
     """Shadow only. Keep measured FK and forbid further outward steps."""
     def accepts(self, issues):
-        tolerance = np.deg2rad(5.)
-        return bool(issues) and all(
-            (i['joint'] == 'joint2' and -tolerance <= i['angle_rad'] < self.kin.safe_lower[1])
-            or (i['joint'] == 'joint3' and self.kin.safe_upper[2] < i['angle_rad'] <= tolerance)
-            for i in issues)
+        return preview_only(self.kin, issues)
 
     def command(self, q, wall, dt):
         if not self.accepts(self.kin.planning_issues(q)):

@@ -7,6 +7,7 @@ import time
 import numpy as np
 from .robot_interface import NAMES, vector, check, finite
 from .safety.supervisor import fresh
+from .kinematics import require_start
 
 
 class StateMonitor:
@@ -59,7 +60,7 @@ class FrameCache:
                 return
             self.frames[key] = stamp, bytes(msg.data)
 
-    def startup_snapshot(self, age, skew, after):
+    def startup_snapshot(self, age, skew, after, *, inspect_drives=False):
         """Independent snapshot for the mode handshake, never for motion."""
         with self.lock:
             check(not self.error, 'invalid CAN startup feedback')
@@ -70,16 +71,19 @@ class FrameCache:
             for k in keys:
                 fresh(now, self.frames[k][0], age)
             mode = startup_mode(self.frames[0x2A1][1], True)
-            check(all(self.frames[k][1][5] == 0x40 for k in self.STATUS[1:]),
-                  'not all drives enabled and healthy')
-            if min(self.frames[k][0] for k in keys) <= after:
+            flags = [self.frames[k][1][5] for k in self.STATUS[1:]]
+            drives = set(flags)
+            if min(self.frames[k][0] for k in keys) <= after and drives <= {0, 0x40}:
                 return None
+            if not (drives == {0x40} or (inspect_drives and drives == {0})):
+                raise ValueError('not all drives enabled and healthy: ' +
+                                 ' '.join(f'J{i}=0x{x:02x}' for i, x in enumerate(flags, 1)))
             stamps = [self.frames[k][0] for k in self.PAIRS]
             if max(stamps)-min(stamps) > skew:
                 return None
             q = tuple(math.radians(x/1000) for k in self.PAIRS
                       for x in struct.unpack('>ii', self.frames[k][1]))
-            return mode, min(stamps), q
+            return (mode, min(stamps), q, drives == {0x40}) if inspect_drives else (mode, min(stamps), q)
 
     def sample(self, wall, age, skew, control=False):
         with self.lock:
@@ -114,7 +118,7 @@ def startup_mode(data, switch):
     raise ValueError(f'expected healthy CAN MOVE J, received 0x2A1={data.hex()}')
 
 
-def startup_feedback(bus, cfg, guard, deadline, *, switch=False):
+def startup_feedback(bus, cfg, guard, deadline, *, switch=False, initialize=False):
     """Two independent, complete feedback cycles before opening the SDK.
 
     The caller owns the physical interface lock. No writes or latch changes.
@@ -124,6 +128,7 @@ def startup_feedback(bus, cfg, guard, deadline, *, switch=False):
     needed = set(cache.PAIRS + cache.STATUS)
     seen = set()
     mode = None
+    drive = None
     cycles = 0
     while time.monotonic() < deadline:
         msg = bus.recv(.025)
@@ -138,20 +143,28 @@ def startup_feedback(bus, cfg, guard, deadline, *, switch=False):
             check(mode is None or current == mode, 'changing startup mode')
             mode = current
         elif key in cache.STATUS:
-            check(data[5] == 0x40, f'drive {key-0x260} status {data[5]:#04x}')
+            check(data[5] == 0x40 or (initialize and data[5] == 0), f'drive {key-0x260} status {data[5]:#04x}')
         seen.add(key)
         if seen != needed:
             continue
-        sample = cache.startup_snapshot(cfg['joint_age'], cfg['pair_skew'], 0.)
+        sample = cache.startup_snapshot(cfg['joint_age'], cfg['pair_skew'], 0., inspect_drives=initialize)
         if sample is None:
             continue
+        if initialize:
+            check(drive is None or drive == sample[3], "changing drive state")
+            drive = sample[3]
         q = np.array(sample[2])
         if cfg.get('controller') == 'alignment':
-            issues = guard.kin.planning_issues(q)
-            check(not issues, f'initial_pose_blocked: {issues}')
-        guard.inside(q)
+            require_start(guard, q, initialize=initialize)
+        else:
+            guard.inside(q)
         cycles += 1
         if cycles == 2:
             return mode
         seen.clear()
-    raise ValueError(f'incomplete startup feedback: {cycles}/2 cycles')
+    missing = ', '.join(hex(k) for k in sorted(needed-seen))
+    skew = ''
+    if all(k in cache.frames for k in cache.PAIRS):
+        actual = np.ptp([cache.frames[k][0] for k in cache.PAIRS])
+        skew = f"，关节帧时差 {actual*1000:.3f} ms，上限 {cfg['pair_skew']*1000:.3f} ms"
+    raise ValueError(f'incomplete startup feedback: {cycles}/2 cycles，缺失帧 {missing or "无"}{skew}')

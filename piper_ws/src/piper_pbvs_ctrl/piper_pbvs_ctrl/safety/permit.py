@@ -72,7 +72,7 @@ def validate(site):
     for name in ('serial','firmware'):
         check(isinstance(site[name], str) and site[name].strip(), name)
     check_model(site['firmware'], site['settings'])
-    check(finite(site['expires_unix']) and time.time() < site['expires_unix'], 'site permission expired')
+    check(site.get('offline_only', False) is False, 'offline configuration')
     transform(site['flange_from_optical'])
     c = settings(site['settings'], True)
     p = Limits(**{k: tuple(v) if isinstance(v, list) else v for k,v in site['limits'].items()},
@@ -86,15 +86,15 @@ def validate(site):
 
 def site_policy():
     directory = Path('/etc/piper-pbvs')
-    for path in (directory, directory/'site.yaml', directory/'accepted.sha256'):
+    for path in (directory, directory/'site.yaml'):
         info = path.lstat()
         check(info.st_uid == 0 and not info.st_mode & 0o022 and
               (stat.S_ISDIR(info.st_mode) if path == directory else stat.S_ISREG(info.st_mode)),
               'untrusted site policy')
     raw = (directory/'site.yaml').read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    check((directory/'accepted.sha256').read_text().strip() == digest, 'unapproved site digest')
     site = yaml.safe_load(raw)
+    check(isinstance(site, dict), 'expected site mapping')
     validate(site)
     return site, digest
 

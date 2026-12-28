@@ -170,3 +170,43 @@ class PiperKinematics:
 
     def clamp_joints(self, q: np.ndarray) -> np.ndarray:
         return np.clip(np.asarray(q, dtype=np.float64).reshape(6), self.safe_lower, self.safe_upper)
+
+
+def initialization_issues(kin, q):
+    """Only the zero-facing margins of J2 and J3 can be left inward.
+    Physical and site bounds are always checked separately by guard.inside.
+    """
+    return [i for i in kin.planning_issues(q) if not (
+        i['kind'] == 'margin' and (
+            (i['joint'] == 'joint2' and 0 <= i['angle_rad'] < i['lower_rad'])
+            or (i['joint'] == 'joint3' and i['upper_rad'] < i['angle_rad'] <= 0)))]
+
+
+def describe_start(kin, q, limits=None, *, initialize=False):
+    """Human-readable reasons only. Never correct or clamp measurements."""
+    issues = initialization_issues(kin, q) if initialize else kin.planning_issues(q)
+    details = []
+    for i, angle in enumerate(q):
+        issue = next((x for x in issues if x['joint'] == JOINT_NAMES[i]), None)
+        if limits is not None and not limits.lower[i] <= angle <= limits.upper[i]:
+            kind = '超出现场关节限位'
+            lo, hi = limits.lower[i], limits.upper[i]
+        elif issue:
+            kind = '超出模型限位' if issue['kind'] == 'model' else '落入规划余量'
+            lo, hi = issue['lower_rad'], issue['upper_rad']
+        else:
+            continue
+        direction = '低于下限' if angle < lo else '高于上限'
+        delta = max(lo-angle, angle-hi)
+        hint = '核对零位和固件，不能据此重设零点' if kind.startswith('超出') else '需进入规划范围'
+        details.append(f'J{i+1} {np.degrees(angle):.3f}° {kind}，'
+                       f'[{np.degrees(lo):.3f}°, {np.degrees(hi):.3f}°]，'
+                       f'{direction} {np.degrees(delta):.3f}°，{hint}')
+    return details
+
+
+def require_start(guard, q, *, initialize=False):
+    reasons = describe_start(guard.kin, q, guard.limits, initialize=initialize)
+    if reasons:
+        raise ValueError('initial_pose_blocked: ' + ' / '.join(reasons))
+    guard.inside(np.asarray(q))

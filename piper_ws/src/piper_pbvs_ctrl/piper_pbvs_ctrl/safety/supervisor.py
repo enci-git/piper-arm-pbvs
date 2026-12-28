@@ -70,7 +70,8 @@ class SafetySupervisor:
         p = self.limits
         check(np.all(q >= p.lower) and np.all(q <= p.upper), 'joint limits')
         xyz = self.kin.forward_kinematics(q).t_base_tool[:3, 3]
-        check(np.all(xyz >= p.xyz_min) and np.all(xyz <= p.xyz_max), 'workspace')
+        if not (np.all(xyz >= p.xyz_min) and np.all(xyz <= p.xyz_max)):
+            raise ValueError(f'workspace: TCP {xyz.round(5).tolist()} m, min {p.xyz_min}, max {p.xyz_max}')
 
     def feedback(self, now, stamp, q):
         try:
@@ -88,8 +89,13 @@ class SafetySupervisor:
                 elif self.still_since is None:
                     self.still_since = t
                 if self.state == 'ACTIVE':
-                    check(dt <= p.joint_age and speed <= p.velocity, 'feedback gap/overspeed')
-                    check(np.max(abs(q-self.q)) <= p.following, 'following error')
+                    if dt > p.joint_age or speed > p.velocity:
+                        raise ValueError(f'feedback gap/overspeed: {dt*1000:.2f}/{p.joint_age*1000:.2f} ms, '
+                                         f'{speed:.4f}/{p.velocity:.4f} rad/s (actual/limit)')
+                    error = abs(q-self.q)
+                    if max(error) > p.following:
+                        raise ValueError(f'following error: J{error.argmax()+1} {max(error):.5f} rad, '
+                                         f'limit {p.following:.5f} rad')
             self.last_sample = stamp, q
         except Exception as exc:
             self.still_since = self.last_sample = None
@@ -145,25 +151,43 @@ class SafetySupervisor:
                 check(np.linalg.norm(pose[:3]-self.target[:3]) <= p.target_jump, 'jump')
                 turn = Rotation.from_quat(pose[3:]) * Rotation.from_quat(self.target[3:]).inv()
                 check(turn.magnitude() <= p.rotation_jump, 'rotation jump')
-            # Bound the actual quantized reference, not just the planner output.
-            q = np.radians(np.rint(np.degrees(ref.q)*1000)/1000)
-            self.inside(np.array(ref.q))
-            measured = self.last_sample[1]
-            for point in np.linspace(measured, q, 9):
-                self.inside(point)
-            check(np.max(abs(q-measured)) <= min(p.step, p.following), 'measured step')
-            dt = min(ref.stamp-self.last, ref.duration, now-self.executed)
-            check(dt > 0, 'nonpositive dt')
-            dq = q-self.q
-            v = dq/dt
-            a = (v-self.v)/dt
-            j = (a-self.a)/dt
-            check(np.max(abs(dq)) <= p.step, 'step')
-            check(np.all(abs(v) <= np.minimum(p.velocity, JOINT_MAX_VEL)), 'velocity')
-            check(np.max(abs(a)) <= p.acceleration, 'acceleration')
-            check(np.max(abs(j)) <= p.jerk, 'jerk')
-            self.q, self.v, self.a = q, v, a
-            self.last, self.executed, self.image, self.target = ref.stamp, now, image, pose
+            self._joint_step(now, ref)
+            self.image, self.target = image, pose
         except Exception as exc:
             self.latch(exc)
             raise
+
+    def accept_initial(self, now, ref):
+        try:
+            self.watchdog(now)
+            check(self.image is None and self.target is None, 'not an initialization session')
+            ref.validate(hardware=True)
+            fresh(now, ref.stamp, self.limits.command_age)
+            check(self.last < ref.stamp and ref.speed_percent <= min(5, self.limits.percent_cap),
+                  'initial time or speed')
+            self._joint_step(now, ref)
+        except Exception as exc:
+            self.latch(exc)
+            raise
+
+    def _joint_step(self, now, ref):
+        p = self.limits
+        # Bound the actual quantized reference, not just the planner output.
+        q = np.radians(np.rint(np.degrees(ref.q)*1000)/1000)
+        self.inside(np.array(ref.q))
+        measured = self.last_sample[1]
+        for point in np.linspace(measured, q, 9):
+            self.inside(point)
+        check(np.max(abs(q-measured)) <= min(p.step, p.following), 'measured step')
+        dt = min(ref.stamp-self.last, ref.duration, now-self.executed)
+        check(dt > 0, 'nonpositive dt')
+        dq = q-self.q
+        v = dq/dt
+        a = (v-self.v)/dt
+        j = (a-self.a)/dt
+        check(np.max(abs(dq)) <= p.step, 'step')
+        check(np.all(abs(v) <= np.minimum(p.velocity, JOINT_MAX_VEL)), 'velocity')
+        check(np.max(abs(a)) <= p.acceleration, 'acceleration')
+        check(np.max(abs(j)) <= p.jerk, 'jerk')
+        self.q, self.v, self.a = q, v, a
+        self.last, self.executed = ref.stamp, now

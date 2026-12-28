@@ -187,8 +187,8 @@ def test_shadow_boundary_preview_is_inward_only():
     with pytest.raises(ValueError, match='planning margin'):
         plan.ctrl.command(q, 1., .02)
     plan.ctrl = BoundaryPreview(plan.kin, plan.ctrl.camera, plan.cfg)
-    for j2, j3, allowed in [(-2, 2, True), (-5, 5, True), (0, 0, True), (-5.001, 0, False),
-                             (0, 5.001, False), (180, 0, False), (0, -170, False)]:
+    for j2, j3, allowed in [(-2, 2, True), (-3, 6, True), (0, 0, True), (-3.001, 0, False),
+                             (0, 6.001, False), (180, 0, False), (0, -170, False)]:
         pose = q.copy()
         pose[1:3] = np.deg2rad([j2, j3])
         assert plan.ctrl.accepts(plan.kin.planning_issues(pose)) == allowed
@@ -273,3 +273,39 @@ def test_aruco_quality_profile():
     Observation.parse(biased, 1.05, cfg)
     with pytest.raises(ValueError):
         Observation.parse(biased, 1.05, dict(cfg, depth_mm=6.))
+
+
+def test_local_draft_ignores_legacy_expiry_but_rejects_offline():
+    from piper_pbvs_ctrl import runtime
+    fixture = dict(channel="can0", serial="test", firmware="S-V1.5-8",
+                   settings={"kinematic_model": "pre_1_6_3"}, offline_only=True)
+    for data in (fixture, dict(fixture, expires_unix=None)):
+        with pytest.raises(ValueError, match="offline configuration"):
+            runtime.check_draft(data, CAL)
+
+
+def test_local_config_needs_no_approval_file(tmp_path, monkeypatch):
+    from piper_pbvs_ctrl.safety import permit
+    folder = tmp_path / "site"
+    folder.mkdir(mode=0o755)
+    path = folder / "site.yaml"
+    path.write_text("test: 1\n")
+    path.chmod(0o644)
+    monkeypatch.setattr(permit, "Path", lambda _: folder)
+    monkeypatch.setattr(permit, "validate", lambda obj: None)
+    # Emulate root ownership only for the isolated fixture.
+    original = type(path).lstat
+    def owned(p):
+        info = original(p)
+        if p in (folder, path):
+            from types import SimpleNamespace
+            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+        return info
+    monkeypatch.setattr(type(path), "lstat", owned)
+    site, before = permit.site_policy()
+    assert site == {"test": 1}
+    path.write_text("test: 2\n")
+    assert permit.site_policy()[1] != before
+    path.chmod(0o666)
+    with pytest.raises(ValueError, match="untrusted"):
+        permit.site_policy()

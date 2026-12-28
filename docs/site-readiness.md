@@ -1,6 +1,6 @@
 # PiPER 实机准备清单
 
-本机工作副本为 `piper_ws/runtime/site.draft.yaml`，不随 Git 发布。该草稿不含运动许可。现有控制程序不自动使能。现场验收按 [教程第 4 节](../TUTORIAL.md#robot) 和 [安全说明](safety.md) 执行。
+本机工作副本为 `piper_ws/runtime/site.draft.yaml`，不随 Git 发布。该草稿不含运动许可。普通控制不自动使能，显式 --initialize 会请求使能并回位。现场验收按 [教程第 4 节](../TUTORIAL.md#robot) 和 [安全说明](safety.md) 执行。
 
 ## 先核对标靶
 
@@ -15,7 +15,7 @@
 
 ## 初次安装
 
-以实际运行控制程序的普通账号在本机终端执行。首次安装需要管理员权限。脚本不会打开设备、使能、发送指令、写入批准摘要或删除锁存。
+以实际运行控制程序的普通账号在本机终端执行。首次安装需要管理员权限。脚本不会打开设备、使能、发送指令、或删除锁存。
 
 ```bash
 cd /home/fec/piper-vision-servo
@@ -23,9 +23,9 @@ cd /home/fec/piper-vision-servo
 ./scripts/check_runtime.sh --site-draft piper_ws/runtime/site.draft.yaml
 ```
 
-第一条脚本创建 root 所有的 /etc/piper-pbvs 和 site.yaml，并为运行账号准备 /var/lib/piper-pbvs。已有配置、批准摘要或锁存时停止，保留原文件。可先执行 `./scripts/prepare_site.sh --preview`，仅在临时目录演练。安装后修改本地草稿不会自动更新系统配置。正式文件须经现场人员复核并独立登记批准摘要。在此之前预检失败符合预期。
+第一条脚本创建 root 所有的 /etc/piper-pbvs 和 site.yaml，并为运行账号准备 /var/lib/piper-pbvs。已有配置或锁存时停止，保留原文件。可先执行 `./scripts/prepare_site.sh --preview`，仅在临时目录演练。安装后修改本地草稿不会自动更新系统配置。正式文件须经现场人员复核。在此之前预检失败符合预期。
 
-## 待填字段（共 38 项）
+## 待填字段
 
 ### 需要连接设备或现场实测的数据
 
@@ -43,7 +43,7 @@ cd /home/fec/piper-vision-servo
 
 | 来源 | 字段 |
 |---|---|
-| 铭牌、资产记录及授权期限 | serial、expires_unix |
+| 铭牌、资产记录 | serial |
 | 机械限制、工装、负载及实际工作范围 | limits.lower、limits.upper、limits.xyz_min、limits.xyz_max |
 | 驱动及关节运动限制 | speed_percent、settings.joint_scale、limits.percent_cap、limits.velocity、limits.acceleration、limits.jerk、limits.step |
 | 工具运动与控制器调参 | settings.pbvs 下的 kp_pos、kp_rot、max_lin_vel、max_ang_vel、max_lin_acc、max_ang_acc、ff_gain、max_target_vel_est |

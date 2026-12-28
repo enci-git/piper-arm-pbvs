@@ -60,16 +60,20 @@ class PiperHardwareBackend(RobotInterface):
             image, target = self.pending
             self.pending = None
             self.guard.accept(self.clock(), reference, image, target)
-            check(self.sdk.isOk(), 'CAN unavailable')
-            self.sdk.MotionCtrl_2(0x01, 0x01, reference.speed_percent)
-            now = self.clock()
-            fresh(now, reference.stamp, self.guard.limits.command_age)
-            self.guard.watchdog(now)
-            self.sdk.JointCtrl(*(int(x) for x in np.rint(np.degrees(self.guard.q)*1000)))
+            self.send_checked(reference)
         except Exception as exc:
             self.guard.latch(exc)
             self.stop()
             raise
+
+    def send_checked(self, reference):
+        check(not self.stopping and self.guard.last == reference.stamp, "unchecked reference")
+        check(self.sdk.isOk(), 'CAN unavailable')
+        self.sdk.MotionCtrl_2(0x01, 0x01, reference.speed_percent)
+        now = self.clock()
+        fresh(now, reference.stamp, self.guard.limits.command_age)
+        self.guard.watchdog(now)
+        self.sdk.JointCtrl(*(int(x) for x in np.rint(np.degrees(self.guard.q)*1000)))
 
     def stop(self):
         if not self.stopping:

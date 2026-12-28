@@ -90,3 +90,16 @@ def test_mode_waits_for_fresh_stable_feedback(monkeypatch, stuck):
         sdk.ModeCtrl.assert_called_once_with(1, 1, 4, 0)
         assert guard.stopped.call_count == 3
     sdk.MotionCtrl_1.assert_called_once_with(0, 0, 2)
+
+
+def test_automatic_switch_only_for_configured_control():
+    from piper_pbvs_ctrl.runtime import startup_switch
+    site = {'allow_mode_switch': True}
+    assert startup_switch('control', site)
+    assert startup_switch('control', site, True)
+    for mode in ('reset', 'shadow', 'preflight', 'readonly', 'receive'):
+        assert not startup_switch(mode, site)
+    for blocked in ({}, {'allow_mode_switch': False}, {'allow_mode_switch': 'true'}):
+        assert not startup_switch('control', blocked)
+        with pytest.raises(ValueError, match='not approved'):
+            startup_switch('control', blocked, True)

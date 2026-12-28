@@ -3,7 +3,6 @@ allow_mode_switch: false
 channel: null
 serial: null
 firmware: null
-expires_unix: null
 # Historical camera_link example. Verify BOTH digest and optical transform at site.
 # A calibration already in camera_color_optical_frame needs no additional transform.
 calibration_sha256: d1ec9f8483a19459b315523f95de8a13347287a635729d5e680ace3a2156b52d

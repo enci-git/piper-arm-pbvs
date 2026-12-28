@@ -182,7 +182,7 @@ def test_heartbeat_stops_without_parent(monkeypatch):
     times = iter([1., 1., 1., 1., 1.16])
     with pytest.raises(ValueError, match='stale'):
         owner.serve(line, b.sdk, cache,
-                    {'expires_unix': 1e12, 'speed_percent':5,'limits':{'command_age':.05},
+                    {'speed_percent':5,'limits':{'command_age':.05},
                      'settings':{'image_age':.15,'joint_age':.2,'pair_skew':.03}},
                     guard, lambda: True, lambda: next(times))
     b.sdk.EmergencyStop.assert_called_once_with(1)
@@ -258,7 +258,7 @@ def test_owner_lifecycle(monkeypatch):
     times = iter([1., 1., 1., 1., 1., 1.101, 1.101, 1.101, 1.102])
     monkeypatch.setattr(owner, 'standstill', lambda *a: True)
     owner.serve(line, arm, cache,
-                {'expires_unix':1e12,'speed_percent':5,'limits':{'command_age':.05},
+                {'speed_percent':5,'limits':{'command_age':.05},
                  'settings':{'image_age':.15,'joint_age':.2,'pair_skew':.03}},
                 guard,lambda: True,lambda: next(times))
     assert [call.args[0][0] for call in line.send.call_args_list] == ['ready','state','armed','accepted']
@@ -302,7 +302,7 @@ def test_locked_frame_snapshot_rejects_future(monkeypatch):
 
 @pytest.mark.parametrize('problem,reason', [
     (None, None), ('teaching', 'CAN MOVE J'), ('disabled', 'drive 3'),
-    ('missing', '1/2 cycles'), ('zero', 'initial_pose_blocked'),
+    ('missing', '1/2 cycles'), ('zero', 'initial_pose_blocked'), ('initialize_zero', None),
     ('replay', 'invalid CAN startup feedback')])
 def test_startup_reads_two_distinct_cycles(monkeypatch, problem, reason):
     from piper_pbvs_ctrl import state_monitor as sm
@@ -320,7 +320,7 @@ def test_startup_reads_two_distinct_cycles(monkeypatch, problem, reason):
                     data[0] = 2
             elif key in FrameCache.STATUS:
                 data[5] = 0 if i and key == 0x263 and problem == 'disabled' else 0x40
-            elif problem != 'zero':
+            elif problem not in ('zero', 'initialize_zero'):
                 j = 2 * FrameCache.PAIRS.index(key)
                 data = struct.pack('>ii', *np.rint(np.degrees(Q[j:j+2])*1000).astype(int))
             frames.append(SimpleNamespace(arbitration_id=key, data=data, is_error_frame=False,
@@ -340,6 +340,6 @@ def test_startup_reads_two_distinct_cycles(monkeypatch, problem, reason):
         with pytest.raises(ValueError, match=reason):
             sm.startup_feedback(bus, cfg, guard, 3.)
     else:
-        sm.startup_feedback(bus, cfg, guard, 3.)
+        sm.startup_feedback(bus, cfg, guard, 3., initialize=problem == 'initialize_zero')
         assert not frames
     assert guard.state == 'DISABLED' and guard.last_sample is None

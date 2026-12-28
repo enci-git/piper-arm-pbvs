@@ -1,4 +1,5 @@
 """One CAN owner. Private parent/child IPC, no ROS command subscriptions."""
+import hashlib
 import os
 from pathlib import Path
 import signal
@@ -53,8 +54,7 @@ def serve(line, arm, cache, site, guard, permit, clock=time.monotonic):
         start = clock()
         while True:
             now = clock()
-            wall = time.time()
-            check(wall < site['expires_unix'] and permit(), 'permission revoked')
+            check(permit(), 'site configuration or session changed')
             check(arm.isOk(), 'communication fault')
             if guard.state == 'ACTIVE':
                 guard.watchdog(now)
@@ -96,7 +96,7 @@ def serve(line, arm, cache, site, guard, permit, clock=time.monotonic):
             check(ok, 'unconfirmed stop')
 
 
-def owner(line, digest, deadline, reset=False, switch=False):
+def owner(line, digest, deadline, reset=False, switch=False, initialize=False):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     def terminate(*_):
         raise SystemExit('owner termination requested')
@@ -107,6 +107,10 @@ def owner(line, digest, deadline, reset=False, switch=False):
         check(not switch or (not reset and site.get('allow_mode_switch') is True),
               'mode switch not approved')
         guard = SafetySupervisor(validate(site), kinematics(site['settings']))
+        if initialize:
+            from .initialize import enable, move, validate_goal
+            check(not reset and site['settings'].get('controller') == 'alignment', 'invalid initialization')
+            validate_goal(guard)
         cache = FrameCache()
         if not reset:
             import can
@@ -116,7 +120,7 @@ def owner(line, digest, deadline, reset=False, switch=False):
                 with can.Bus(channel=site['channel'], interface='socketcan',
                              can_filters=filters) as bus:
                     initial = startup_feedback(bus, site['settings'], guard,
-                                               min(deadline, time.monotonic()+1.), switch=switch)
+                                               min(deadline, time.monotonic()+1.), switch=switch, initialize=initialize)
                 check(time.monotonic() < deadline and site_policy()[1] == digest,
                       'stale authorization')
             except (ValueError, OSError, can.CanError) as exc:
@@ -140,20 +144,40 @@ def owner(line, digest, deadline, reset=False, switch=False):
                 print('Reset acknowledged. No enable or motion sent.')
             else:
                 def valid():
-                    return LATCH.is_file() and Path('/etc/piper-pbvs/accepted.sha256').read_text().strip() == digest
-                if switch and initial != 'ready':
-                    from .mode import prepare_mode
+                    return LATCH.is_file() and hashlib.sha256(Path('/etc/piper-pbvs/site.yaml').read_bytes()).hexdigest() == digest
+                def authorized():
+                    return time.monotonic() < deadline and not line.poll() and valid()
 
-                    def authorized():
-                        return (time.monotonic() < deadline and not line.poll() and valid()
-                                and site_policy()[1] == digest)
-
-                    try:
-                        prepare_mode(arm, cache, guard, site, initial, authorized, deadline)
+                try:
+                    if initialize:
+                        initial = enable(arm, cache, guard, site, initial, authorized, deadline)
+                    if switch and initial != 'ready':
+                        from .mode import prepare_mode
+                        prepare_mode(arm, cache, guard, site, initial, authorized, deadline, initialize=initialize)
                         check(authorized(), 'mode transition authorization expired')
-                    except Exception as exc:
-                        line.send(('mode_switch_failed', str(exc)))
-                        raise
+                    if initialize:
+                        pulse = 0.
+
+                        def connected():
+                            nonlocal pulse
+                            if line.poll() or not valid():
+                                return False
+                            if time.monotonic() >= pulse:
+                                line.send(('initializing',))
+                                if not line.poll(.03) or line.recv() != ('continue',):
+                                    return False
+                                pulse = time.monotonic() + .04
+                            return True
+
+                        check(authorized(), 'startup expired')
+                        move(arm, cache, guard, site, connected)
+                        check(connected(), 'initialization interrupted before tracking')
+                        print('READY_POSE_CONFIRMED', flush=True)
+                except BaseException as exc:
+                    if initialize:
+                        PiperHardwareBackend(arm, guard).stop()
+                    line.send(('initialization_failed' if initialize else 'mode_switch_failed', str(exc)))
+                    raise
                 serve(line, arm, cache, site, guard, valid)
         finally:
             arm.DisconnectPort()
