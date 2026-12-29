@@ -84,11 +84,11 @@ def generate(directory):
     width, height = {"320": (320, 240), "640": (640, 480)}[os.getenv("PBVS_WIDTH", "640")]
     root = ET.fromstring(xacro.process_file(str(robot_xacro())).toxml())
     origin, orientation = pose_chain(root, Q_START)
-    from piper_pbvs_ctrl.runtime import alignment_camera
+    from piper_pbvs_ctrl.handeye_loader import load_flange_from_camera
 
     # The loader already returns link6 <- colour optical. Gazebo looks along +X.
     calib = Path(__file__).with_name("sim_mount.calib")
-    optical = alignment_camera(calib)
+    optical, _ = load_flange_from_camera(str(calib))
     mount_local = optical[:3, 3]
     relative = Rotation.from_matrix(optical[:3, :3])
     mount_rotation = relative * OPTICAL_ROTATION.inv()

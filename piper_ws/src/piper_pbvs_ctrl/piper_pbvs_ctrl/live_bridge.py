@@ -14,9 +14,12 @@ with lightweight non-blocking runtime safety guardrails:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import math
 import os
+from pathlib import Path
 import re
 import time
 from dataclasses import dataclass
@@ -24,9 +27,20 @@ from typing import Callable, Optional, Tuple
 
 import numpy as np
 
-from .hardware_backend.driver import exclusive
-from .hardware_backend.owner import LOCK
 from .kinematics import JOINT_LOWER, JOINT_MAX_VEL, JOINT_NAMES, JOINT_UPPER, PiperKinematics
+
+LOCK = Path('/tmp/piper-pbvs-owner.lock')
+
+
+@contextmanager
+def exclusive(path: Path = LOCK):
+    """Non-blocking exclusive file lock to prevent dual CAN owners."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
 
 DEG_TO_MILLIDEG = 1000.0 * 180.0 / math.pi  # exact: 57295.77951308232
 MILLIDEG_TO_RAD = math.pi / 180000.0

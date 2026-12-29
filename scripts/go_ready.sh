@@ -12,9 +12,7 @@ exec python3 - "$can_port" "$speed_pct" <<'PY'
 import sys, time
 import numpy as np
 from piper_sdk import C_PiperInterface_V2
-from piper_pbvs_ctrl.hardware_backend.driver import exclusive
-from piper_pbvs_ctrl.hardware_backend.owner import LOCK
-from piper_pbvs_ctrl.live_bridge import READY_POSE, read_joints_rad, startup_piper
+from piper_pbvs_ctrl.live_bridge import LOCK, READY_POSE, exclusive, read_joints_rad, startup_piper
 
 can_port = sys.argv[1]
 speed_pct = int(sys.argv[2])

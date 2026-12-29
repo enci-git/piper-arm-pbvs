@@ -67,7 +67,7 @@ class SceneTests(unittest.TestCase):
 
     def test_centered_housing_and_calibrated_optics(self):
         from scene import generate
-        from piper_pbvs_ctrl.runtime import alignment_camera
+        from piper_pbvs_ctrl.handeye_loader import load_flange_from_camera
 
         with tempfile.TemporaryDirectory() as tmp:
             generate(Path(tmp))
@@ -89,4 +89,5 @@ class SceneTests(unittest.TestCase):
         self.assertAlmostEqual(pose(wrist + "[@name='d435_backplate']")[1, 3], 0)
         camera = pose("joint[@name='pbvs_camera_mount']") @ pose("joint[@name='pbvs_camera_optical']")
         calib = Path(__file__).with_name("sim_mount.calib")
-        np.testing.assert_allclose(camera, alignment_camera(calib), atol=1e-10)
+        expected, _ = load_flange_from_camera(str(calib))
+        np.testing.assert_allclose(camera, expected, atol=1e-10)

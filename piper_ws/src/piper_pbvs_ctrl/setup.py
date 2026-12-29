@@ -24,7 +24,6 @@ setup(
     license='MIT',
     entry_points={
         'console_scripts': [
-            'pbvs_runtime = piper_pbvs_ctrl.runtime:main',
             'pbvs_live_bridge = piper_pbvs_ctrl.live_bridge:main',
             'pbvs_live_track = piper_pbvs_ctrl.live_track:main',
             'pbvs_live_vision = piper_pbvs_ctrl.live_vision:main',
