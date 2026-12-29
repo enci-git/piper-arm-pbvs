@@ -33,6 +33,6 @@
 
 ## 3. 相机与手眼标定参数
 
-- 实机手眼文件：[handeye_ws/calibrations/piper_d435_eih.calib](../handeye_ws/calibrations/piper_d435_eih.calib)（历史 26 组样本一致性 RMS 15.57 mm / 2.38°，建议正式定量验收前重新精标）。
+- 实机手眼文件：[handeye_ws/calibrations/piper_d435_eih.calib](../handeye_ws/calibrations/piper_d435_eih.calib)（2026-12-29 基于 `pre_1_6_3` 正运动学、27 组 11×8@15 mm 棋盘格与 `JOINT_OFFSET_LM` 零偏补偿求解：`xyz = [-50.21, +30.97, +62.02] mm`、`rpy = [+0.41°, +0.84°, -89.94°]`，`rot_rms = 0.60°`）。
 - 仿真固定安装：[piper_ws/pbvs_sim/sim_mount.calib](../piper_ws/pbvs_sim/sim_mount.calib)，与实机标定解耦。
 - 导出检测模型：`piper_ws/runtime/vision/best.onnx`（由 `./scripts/build_runtime.sh` 同步自 `piper_ws/pbvs_sim/`）。

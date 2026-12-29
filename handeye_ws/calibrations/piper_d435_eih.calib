@@ -4,20 +4,23 @@ parameters:
   robot_base_frame: base_link
   robot_effector_frame: link6
   tracking_base_frame: camera_color_optical_frame
-  tracking_marker_frame: marker_582
+  tracking_marker_frame: chessboard_11x8_15mm
   freehand_robot_movement: true
   move_group_namespace: /
   move_group: arm
-  solver: PARK
-  pos_rms_mm: 2.18
-  rot_rms_deg: 0.51
+  kinematic_model: pre_1_6_3
+  solver: JOINT_OFFSET_LM
+  num_samples: 27
+  pos_rms_mm: 5.346
+  rot_rms_deg: 0.599
+  reproj_rms_px: 9.527
 transform:
   translation:
-    x: -0.0519273626446907
-    y: 0.0323586824920607
-    z: 0.0685694068604814
+    x: -0.05021012484875208
+    y: 0.030973649292230187
+    z: 0.062020053229120166
   rotation:
-    x: -0.0136049505492365
-    y: 0.0169399375197948
-    z: -0.6818383888327058
-    w: 0.7311801114304179
+    x: 0.007760363336948203
+    y: 0.0026483591674930306
+    z: -0.7067601307860474
+    w: 0.7074057396472605

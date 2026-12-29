@@ -366,34 +366,27 @@ mkdir -p piper_ws/camera_vision/records
 ./scripts/observe_vision.sh --board 11 8 --square-mm 15 --seconds 60
 ```
 
-### 6.3 单独采集和求解新标定
+### 6.3 一键高精度只读手眼标定（推荐）
 
-仅用于新增实验。保留 A 和 D，关闭控制、影子及其他机械臂 TF。各终端加载 4.1 环境。终端 E 启动下列 TF，在终端 F 用 `ros2 run tf2_ros tf2_echo base_link flange` 确认变换持续更新，Ctrl+C 退出查看。
-
-```bash
-ros2 launch piper_pbvs_ctrl flange_tf.launch.py
-```
-
-固定棋盘。以下从根目录导入只读采样函数，在 ROS 初始化前设置两个话题重映射。使用 python3 -c 保留终端输入。每次由现场人员按批准流程调整姿态并停稳后，按 Enter 采集，至少 15 组，覆盖多轴旋转，最后 3 组留作验证。输入 q 回车退出。采样程序不会控制机械臂。
+使用 [start_handeye_calib.sh](scripts/start_handeye_calib.sh) 完成一键采集、求解与安全应用：
+- **严格只读 CAN**（`ConnectPort(piper_init=False)`，绝不上电或发送运动指令）；直接使用与 `live_track.py` 一致的 `PiperKinematics(pre_1_6_3)` 正运动学，无需额外开启 `robot_state_publisher` 或 TF 节点，消除 `piper_description.urdf`（`S-V1.6-3`）带来的约 10 mm Z 轴偏差。
+- 默认适配 **12×9 方格（11×8 内角点）、15 mm** 棋盘格（如实测为 12×9 内角点，界面会自动提示并可传 `--cols 12 --rows 9`）。
+- 求解器同时对比 `TSAI / PARK / HORAUD / ANDREFF / DANIILIDIS` 并执行 **2D 重投影联合优化（`BUNDLE_LM`）**、留出交叉验证与离群样本检测。
 
 ```bash
-mkdir -p handeye_ws/runtime
-samples=$(mktemp -d "$PWD/handeye_ws/runtime/chess.XXXXXXXX")
-echo "$samples"
-PYTHONPATH="$PWD/piper_ws/src/piper_pbvs_ctrl/scripts:${PYTHONPATH:-}" \
-python3 -c 'import sys
-from pathlib import Path
-from handeye_calibrate import capture
-folder = Path(sys.argv.pop(1))
-capture(folder)' "$samples" --ros-args \
-  -r /camera/color/image_raw:=/camera/camera/color/image_raw \
-  -r /camera/color/camera_info:=/camera/camera/color/camera_info
-```
+# 1. 离线检查（不打开相机或 CAN）
+./scripts/start_handeye_calib.sh --check
 
-停掉采集和 TF 后可离线计算。在同一终端执行，或重新指定 samples 的绝对路径。输出 calibration_candidates.json，比较 TSAI、PARK、HORAUD 及留出误差。不要用它覆盖当前 .calib。当前 alignment 绑定了原文件摘要，新标定需单独验证和更新配置。
+# 2. 接好相机与 CAN，固定棋盘格不动，启动一键可视化只读采集
+#    拖动示教自由改变机械臂位置与俯仰/偏航/翻滚姿态（推荐 20-25 组，三轴转角跨度均 ≥ 25°）
+#    松手停稳约 1 秒待画面显示绿色 STILL 与 OK 后，按 [空格] 保存；[D] 撤销，[S] 实时预解算，[Q] 结束并求解
+./scripts/start_handeye_calib.sh --cols 11 --rows 8 --square-mm 15
 
-```bash
-python3 piper_ws/src/piper_pbvs_ctrl/scripts/handeye_calibrate.py solve --dataset "$samples"
+# 3. 如有个别手抖离群样本，可离线自动剔除重算（将路径替换为实际生成目录）
+./scripts/start_handeye_calib.sh --solve handeye_ws/runtime/calib_YYYYMMDD-HHMMSS --drop-outliers
+
+# 4. 确认训练/留出验证 RMS 与 2D 重投影误差满意后，备份原标定并应用新标定
+./scripts/start_handeye_calib.sh --apply handeye_ws/runtime/calib_YYYYMMDD-HHMMSS
 ```
 
 <a id="model"></a>

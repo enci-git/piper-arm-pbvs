@@ -23,6 +23,7 @@ cd /home/fec/piper-vision-servo
 | Gazebo 仿真 | [scripts/simulation.sh](scripts/simulation.sh) | ROS 域 74，Gazebo JointTrajectory（panel / auto / accept / probe / constant） |
 | 实机动态追踪 | [scripts/start_live_track.sh](scripts/start_live_track.sh) | ROS 域 76，60 Hz 纯 RGB（四色板 RTX 3060 CUDA 防误检 / ArUco 582）+ 50 Hz 柔顺解耦实机追踪 + 100 Hz 轻量 CAN 护栏桥接 |
 | 实机回就绪位 | [scripts/go_ready.sh](scripts/go_ready.sh) | 平滑回到居中就绪位 `[0, 1.0, -0.95, 0, 0.65, 0]`，已使能重连不掉臂 |
+| 高精度手眼标定 | [scripts/start_handeye_calib.sh](scripts/start_handeye_calib.sh) | ROS 域 76，严格只读 CAN（不使能不发运动指令）+ `pre_1_6_3` 正运动学 + 1280×720 棋盘格可视化采集 + 2D 重投影联合优化（Bundle LM） |
 
 不要同时运行多个 CAN 主站或把 `/joint_states` 桥接到实机。旧版硬件 launch 与早期繁琐的许可锁存壳已清理。
 
