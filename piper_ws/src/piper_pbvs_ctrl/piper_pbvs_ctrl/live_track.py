@@ -605,15 +605,25 @@ class LivePBVSTracker:
         elif rot_norm < rot_db * 2.5:
             e_rot_base = e_rot_base * ((rot_norm - rot_db) / (rot_db * 1.5))
 
-        # Smooth, responsive gains with stronger vertical/translation follow-through
-        kp_near = 1.30 if self.cfg.speed_profile == 'dynamic' else 0.90
-        kp_far = 2.15 if self.cfg.speed_profile == 'dynamic' else 1.45
+        # Smooth, purely proportional camera-frame gains (zero velocity-FF positive feedback -> zero rocking!).
+        # Gently stronger on lateral XY (especially downward +Y_cam) while keeping optical depth Z calm.
+        kp_xy_near = 1.40 if self.cfg.speed_profile == 'dynamic' else 0.90
+        kp_xy_far = 2.55 if self.cfg.speed_profile == 'dynamic' else 1.50
+        kp_z_near = 1.20 if self.cfg.speed_profile == 'dynamic' else 0.85
+        kp_z_far = 1.95 if self.cfg.speed_profile == 'dynamic' else 1.35
         kr_near = 0.45 if self.cfg.speed_profile == 'dynamic' else 0.35
         kr_far = 0.80 if self.cfg.speed_profile == 'dynamic' else 0.60
 
-        kp_p = _smooth_gain(pos_norm, kp_near, kp_far, 0.030)
+        e_cam_scaled = r_bc.T @ e_pos_base
+        xy_norm = float(np.linalg.norm(e_cam_scaled[:2]))
+        az = abs(float(e_cam_scaled[2]))
+        kp_xy = _smooth_gain(xy_norm, kp_xy_near, kp_xy_far, 0.028)
+        kp_z = _smooth_gain(az, kp_z_near, kp_z_far, 0.035)
         kp_r = _smooth_gain(rot_norm, kr_near, kr_far, np.deg2rad(8.0))
-        v_des = kp_p * e_pos_base
+        # Extra purely-proportional boost when target approaches bottom FOV (+Y_cam)
+        kp_y = kp_xy * (1.18 if (self.cfg.speed_profile == 'dynamic' and e_cam_scaled[1] > 0.020) else 1.0)
+        v_cam_des = np.array([kp_xy * e_cam_scaled[0], kp_y * e_cam_scaled[1], kp_z * e_cam_scaled[2]], dtype=np.float64)
+        v_des = r_bc @ v_cam_des
         w_des = kp_r * e_rot_base
 
         max_v = min(self.profile['max_lin_vel'], 0.22)

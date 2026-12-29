@@ -357,8 +357,8 @@ def main(argv: Optional[list[str]] = None) -> None:
                     return None, 3.0, None, []
                 matches = np.flatnonzero(ids.ravel() == args.aruco_id)
                 if len(matches) != 1:
-                    return None, 3.0, None, []
-                return corners[matches[0]].reshape(4, 2).astype(np.float64), 3.0, None, [False] * 4
+                    return None, 2.2, None, []
+                return corners[matches[0]].reshape(4, 2).astype(np.float64), 2.2, None, [False] * 4
             candidates = _predict_topk_yolo(yolo_detector, bgr, top_k=6)
             if not candidates:
                 return None, 3.0, None, []

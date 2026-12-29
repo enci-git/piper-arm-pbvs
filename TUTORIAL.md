@@ -256,8 +256,8 @@ cd /home/fec/piper-vision-servo
 # 2. 四色板实机动态追踪（推荐：末端法兰对准、400 mm 黄金悬停距离、带实时标注窗口）
 ./scripts/start_live_track.sh --target color --speed-profile dynamic --align tcp --tcp-z 0.0 --standoff 0.40 --show
 
-# 3. 二维码 ArUco 582 实机动态追踪（290 mm 悬停，带实时标注窗口）
-./scripts/start_live_track.sh --target aruco --speed-profile dynamic --align tcp --tcp-z 0.0 --standoff 0.29 --show
+# 3. 二维码 ArUco 582 实机动态追踪（裸法兰 380 mm 悬停，兼顾底部视野与稳定性，带实时标注窗口）
+./scripts/start_live_track.sh --target aruco --speed-profile dynamic --align tcp --tcp-z 0.0 --standoff 0.38 --show
 
 # 4. 单独平稳回居中就绪位 [0, 57.3°, -54.4°, 0, 37.2°, 0]
 ./scripts/go_ready.sh
