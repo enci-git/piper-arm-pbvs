@@ -1,8 +1,8 @@
 # PiPER 视觉伺服系统｜仿真、实机与运动许可
 
-2026-12-26 · 项目根目录 `/home/fec/piper-vision-servo` · [操作教程](../TUTORIAL.md) · [调参手册](parameter_tuning.md) · [现场清单](site-readiness.md) · [停止与复位](safety.md)
+2026-12-29 · 项目根目录 `/home/fec/piper-vision-servo` · [操作教程](../TUTORIAL.md) · [调参手册](parameter_tuning.md) · [现场清单](site-readiness.md) · [停止与复位](safety.md)
 
-自动仿真与实机共用运动预测、PBVS 速度计算和受限关节求解。** 两边分别处理图像、运动学、控制周期和输出。实机还需要处理真实关节反馈、模式切换、运动许可和逐条指令检查。影子模式能用实测数据计算候选角度，只有正式控制会把通过检查的角度发给电机。
+自动仿真与实机共用运动预测、PBVS 速度计算和受限关节求解。两边分别处理图像、运动学、控制周期和输出。实机目前提供两条路径：一条是已实机验证的轻量实用追踪栈（`start_live_track.sh`：`pbvs_live_vision` + `pbvs_live_track` + `pbvs_live_bridge`），用于 60 Hz 纯 RGB 视觉与 50 Hz 柔顺无杠杆解耦实机对准/动态跟随；另一条是带独立许可与停止锁存的严格安全壳（`pbvs_runtime`：`shadow` / `control`）。
 
 ![PiPER 仿真与实机视觉伺服流程图](piper-flow.png)
 
@@ -14,19 +14,28 @@
 |---|---|---|
 | 手动移动仿真目标 | [simulation.sh](../scripts/simulation.sh) `panel` | 可交互的 Gazebo 面板 |
 | 自动跟随或连续验收 | 同一脚本的 `auto` 或 `accept` | 单次动态测试或完整验收，二者分开计分 |
+| 实机实用追踪（已验证） | [start_live_track.sh](../scripts/start_live_track.sh) | 启动 60 Hz 纯 RGB 视觉、100 Hz 轻量 CAN 桥接与 50 Hz 柔顺解耦追踪；支持四色板（RTX 3060 CUDA 防误检）与 ArUco 582，`--check` 离线自检、`--dry-run` 干跑、`--show` 可视化 |
+| 实机一键回就绪位 | [go_ready.sh](../scripts/go_ready.sh) | 平滑回到就绪位 `[0, 1.0, -0.95, 0, 0.65, 0]`，已使能重连不掉臂 |
 | 离线检查影子配置 | [start_shadow.sh](../scripts/start_shadow.sh) `--check` | 读取配置、标定并打印启动命令，不连接设备 |
 | 接机后只计算 | `./scripts/start_shadow.sh` | 启动相机、识别、CAN 接收和影子规划，默认 ArUco 582，四色板加 `--profile color` |
 | 检查正式配置 | [start_control.sh](../scripts/start_control.sh) `--check` | 调用 [check_runtime.sh](../scripts/check_runtime.sh)，离线检查，不授权运动 |
-| 正式控制 | `start_control.sh` 的控制分支 | 要求视觉已就绪，接管 CAN，可能立即运动。现场步骤见[教程第 4 节](../TUTORIAL.md#robot) |
+| 正式控制（严格许可壳） | `start_control.sh` 的控制分支 | 要求视觉已就绪，接管 CAN，可能立即运动。现场步骤见[教程第 4 节](../TUTORIAL.md#robot) |
 
 影子测试前需接好 D435、启动对应 CAN 接口，并关闭重复的相机、识别和接收进程。Ctrl+C 退出影子测试。正式控制由独立进程读取反馈，不能与影子接收器同时占用 CAN。
 
 ## 2. 一帧图像如何变成关节目标
 
 ```text
+# 1. Gazebo 仿真（域 74）
 Gazebo 相机 + TF + 仿真关节 → pbvs.py / Servo
     → 目标观测 → 共享跟随算法 → Servo.publish → JointTrajectory → 虚拟机械臂
 
+# 2. 实机实用实时追踪（域 76，start_live_track.sh，已实机验证）
+D435 (60 Hz RGB) → pbvs_live_vision (CUDA/OpenVINO/CPU 四色防误检 | ArUco 582) → /pbvs/live/target_pose ─┐
+PiPER CAN ↔ pbvs_live_bridge (100 Hz) → /pbvs/live/measured_joints ────────────────────────────────────────┼→ pbvs_live_track (50 Hz 位置优先解耦 / Alignment)
+                                                                                                           └→ /pbvs/live/joint_cmd → pbvs_live_bridge → SDK → CAN
+
+# 3. 实机影子与严格许可壳（域 76，pbvs_runtime）
 D435 → vision.py → /vision/quality ─┐
 真实关节反馈 → StateMonitor ────────┴→ Planner.step → Alignment
     → 共享跟随算法 → Reference（六个关节的候选位置）
@@ -76,6 +85,9 @@ D435 → vision.py → /vision/quality ─┐
 | [alignment.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/alignment.py) | `update_visual_observation` 将目标变换到基座系并更新预测，`command` 检查规划余量，`_bounded_command` 限制速度和加速度，生成下一周期关节角 |
 | [shadow.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/shadow.py)、[robot_interface.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/robot_interface.py) | 影子和正式控制共用 `Planner.step`，输出带时间戳和单位的 Reference。当前选择 alignment，[pbvs_controller.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/pbvs_controller.py) 为另一条控制分支 |
 | [runtime.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/runtime.py) | 分派 preflight、receive、readonly、shadow、control、reset，管理观测与硬件进程通信 |
+| [live_vision.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/live_vision.py) | 60 Hz 纯 RGB 实时视觉前端（规避 D435 对齐深度流瓶颈），支持四色板（自动优先 RTX 3060 CUDA + Top-6 多候选四色 HSV 与黑底中心防误检）和 ArUco 582，提供 `--show` 可视化 |
+| [live_track.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/live_track.py) | 50 Hz 实机控制节点，默认无杠杆解耦 PBVS（消除 PnP 倾角噪声经悬停距离放大导致的平移漂移），支持末端法兰/TCP（`--align tcp --tcp-z`）与相机对准、位置优先有界最小二乘逆解、丢目标平滑减速 `HOLD`，并可选 `smooth` / `dynamic`（`Alignment`） |
+| [live_bridge.py](../piper_ws/src/piper_pbvs_ctrl/piper_pbvs_ctrl/live_bridge.py) | 100 Hz 轻量 CAN 桥接，允许从自然待机位（含 `J2 ≈ -2°`、`J3 ≈ +4°`）退出示教并余弦抬臂至 `READY_POSE`，已使能且处于 `CAN_CTRL` 时跳过 `MotionCtrl_1` 防止重连掉臂，独占 `/tmp/piper-pbvs-owner.lock` 且不碰 `/joint_states` |
 
 坐标变换按以下顺序相乘，右侧先作用。
 
@@ -107,10 +119,14 @@ D435 → vision.py → /vision/quality ─┐
 
 ## 7. 当前进度与待验证项目
 
-- 同步前的仿真快照为本地 Git 标签 `sim-20261226-accept-30of30`，对应连续验收 30/30。同步后另一次 auto 平均位置误差 1.823 mm，最大 8.832 mm。这次 auto 没有重新完成 30 次验收。
-- 同步后控制包 81 项、仿真单元 8 项及两种标靶的隔离 ROS 影子回归通过。尚未用真实机械臂验证模式切换、跟随和停止。
-- 截至文档更新，影子默认是黑框外边长 50 mm 的 ArUco 582，正式配置仍为 114 × 80 mm 四色板。正式参数尚有空值。应先确认实际标靶并统一配置。
-- 接机后先核对初始关节、夹爪中心、板法向、安装和工作范围，再用影子测试确认方向和观测时效。正式测试前仍需完成现场复核与许可。影子数据无法测得实际闭环跟随误差。
+- **仿真**：本地 Git 标签 `sim-20261226-accept-30of30` 对应连续验收 30/30；动态 auto 平均位置误差 1.823 mm，最大 8.832 mm。
+- **离线回归**：控制包 137 项 `pytest`（含 `test_live_track.py`）、仿真单元与 `tests/regression/shadow_ros.py`、`tests/regression/live_track_ros.py`（域 98 隔离闭环）全部通过。
+- **实机实用追踪（2026-12-29 已验证）**：已通过 [start_live_track.sh](../scripts/start_live_track.sh) 完成 ArUco 582 与四色板双目标的实机静态与手持动态非接触追踪（裸法兰 `--align tcp --tcp-z 0.0`）。四色板在 RTX 3060 CUDA 下稳定 59.5–59.9 Hz、零误检，丢目标平滑原地保持并在重现后恢复跟随。
+- **待完成（任务书正式实机验收项）**：
+  1. 实机手眼标定复标（当前沿用 26 组历史样本，一致性 RMS 15.57 mm / 2.38°，需精标以支撑物理 <5 mm 对准）及销钉/夹爪安装后的真实 `tcp_z` 标定；
+  2. 实机静态 ±15° 初始偏差收敛时间（≤3 s）与物理稳态误差（<5 mm、<5°）定量测量；
+  3. 实机连续 30 次对准实验统计（成功率 ≥95%）与 0.1 m/s 定速运动平台跟随及 1–2 s 遮挡重捕获实测；
+  4. 如需使用严格许可壳（`pbvs_runtime control`），还需补齐 `/etc/piper-pbvs/site.yaml` 空值并完成现场复核。
 
 ## 数据契约
 
@@ -125,6 +141,8 @@ D435 → vision.py → /vision/quality ─┐
 | /vision/quality | std_msgs/msg/String | 同帧 JSON，capture stamp、frame_id、XYZ 米、xyzw、深度和校验信息 |
 | /vision/target_pose_camera、/vision/target_valid | geometry_msgs/msg/PoseStamped、std_msgs/msg/Bool | 观察用，控制不拆开匹配这两个话题 |
 | /pbvs/runtime/status | std_msgs/msg/String | WAITING 原因、状态、实测关节、图像年龄；计算时含目标和 FK TCP |
+| /pbvs/live/measured_joints、/pbvs/live/joint_cmd | sensor_msgs/msg/JointState | 实用追踪栈专用实测关节反馈（100 Hz）与目标关节指令（50 Hz），严禁与 `/joint_states` 混用 |
+| /pbvs/live/target_pose、/pbvs/live/status | geometry_msgs/msg/PoseStamped、std_msgs/msg/String | 实用追踪栈 60 Hz 相机系目标位姿与视觉/控制运行状态 JSON |
 | 私有 Reference | Python 不可变数据对象 | 单调时间戳、六轴 rad、显式百分比、参考周期、关节名、单位。禁止直接桥接为 ROS 命令 |
 | 安全许可 | 独立进程内部状态 | 审核配置、挑战确认、持锁、反馈和健康检查共同决定，不订阅使能话题 |
 

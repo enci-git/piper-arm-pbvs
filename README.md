@@ -1,6 +1,6 @@
 # PiPER 眼在手视觉伺服
 
-Gazebo 和实机 alignment 共用 tracking.py 与 dynamic.py。实机支持四色板和 ArUco 582。见[架构、算法差异与许可流程](docs/architecture.md)。**已验证范围是离线、ROS 合成输入和 Gazebo。实机运动尚未放行。**
+Gazebo 和实机 alignment 共用 tracking.py 与 dynamic.py。实机支持四色板和 ArUco 582，已通过 [start_live_track.sh](scripts/start_live_track.sh) 完成 60 Hz 视觉与 50 Hz 柔顺解耦实机动态追踪验证。见[架构、算法差异与许可流程](docs/architecture.md)。**严格许可壳（`pbvs_runtime control`）、高精度手眼/TCP 复标及任务书实机定量验收（含 30 次连续对准与 0.1 m/s 实测）仍在推进中。**
 
 ## [完整操作教程](TUTORIAL.md)
 

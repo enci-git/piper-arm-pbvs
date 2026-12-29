@@ -11,7 +11,10 @@
 | 没有相机画面 | rqt_image_view 的域、传输配置、/pbvs/camera/image_raw | 检查 RUN 下 sim.log，区分仿真腕部相机和 D435 |
 | CUDA provider unavailable | nvidia-smi、.venv 和 runtime/ort-gpu、servo.log | 先切 CPU 对照；不要混装两个 ORT 到同一环境 |
 | 动态误差长尾 | results/metrics.txt 的过期采样、图像间隔、sim Hz、TF 等待 | 固定轨迹、时钟、增益和提前量，比较 shm/default |
-| D435 只有 RGB | 对齐深度、profile、QoS、相同 stamp、深度尺度和 USB 供电 | 重新确认驱动与内参，不能取消深度门控作为实物补救 |
+| D435 只有 RGB | 对齐深度、profile、QoS、相同 stamp、深度尺度和 USB 供电 | 严格许可栈不可取消深度门控；实用追踪 `start_live_track.sh` 默认 60 Hz 纯 RGB（规避 `Depth stream start failure` 与 5 Hz 掉帧），需深度时再传 `--with-depth` 并核对 USB 3.0 |
+| 四色板把背景深色物体误检为目标 | 用 `start_live_track.sh --show` 查看检测框与四色角点 | 确认运行最新 `pbvs_live_vision`（Top-6 候选 + 四色 HSV + 中心黑底校验）与 RTX 3060 CUDA；若距离过远导致色块像素过小，适当缩小 `--standoff`（建议 0.35–0.42 m） |
+| 实机重连瞬间机械臂轻微下坠 | 查看 CAN 桥接是否在已使能状态下重发 `MotionCtrl_1` | 使用 `pbvs_live_bridge` / `go_ready.sh`（检测到已处于 `CAN_CTRL` 且 6 轴已使能时自动跳过 `MotionCtrl_1`）；不要重复发送复位指令 |
+| 目标向下移动时机械臂跟不上 | 查看速度档与关节加速度限幅 | 使用 `--speed-profile dynamic`（已将 `max_ddq` 提升至 `6.5·dt` 并降低姿态权重至 `0.11` 优先保证平移）；检查 `J2/J3` 是否接近软限位 |
 | WAITING、日志空 | /vision/quality、/pbvs/measured/joints、ROS 时钟、frame_id、深度差、插值区间 | 排除冻结、时钟漂移、反向坐标及数据积压，禁止补零或重打时间戳 |
 | 手眼不一致 | link6 定义、光心偏移、矩阵方向、板点序、TCP | 在固定目标多姿态下独立复核，禁用旧外参回退 |
 | 旧 launch 报 retired | 确认使用文档中的新入口 | 不从旧 build/install 手动启动驱动 |
