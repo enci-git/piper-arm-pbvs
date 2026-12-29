@@ -426,6 +426,30 @@ ros2 topic info /vision/quality --verbose
 
 具体阈值、复测和回退见[参数手册](docs/parameter_tuning.md)。任何步骤没有现场依据都只运行离线和影子流程。
 
+### 4.7 实用一键实机动态追踪（start_live_track.sh，已实机验证）
+
+融合 `4800bd8` 启动抬臂流程与 60 Hz 纯 RGB 低延迟视觉（`pbvs_live_vision`，四色板自动启用 RTX 3060 CUDA + Top-6 多候选四色 HSV 防误检，ArUco 582 亚像素检测）、50 Hz 位置优先有界解耦控制（`pbvs_live_track`）及轻量护栏 CAN 桥接（`pbvs_live_bridge`）。允许从自然待机位（含 `J2 ≈ -2°`、`J3 ≈ +4°`）退出示教、确认 6 轴使能与 `CAN_CTRL` 后余弦抬臂至就绪位，已使能重连不掉臂；使用专用话题 `/pbvs/live/measured_joints` 与 `/pbvs/live/joint_cmd`（不发布到 `/joint_states`），丢目标平滑减速原地保持并在重现后恢复跟随。
+
+```bash
+# 离线检查（不连接 CAN 或相机）
+./scripts/start_live_track.sh --check --target color
+./scripts/start_live_track.sh --check --target aruco
+
+# 现场干跑（仅使能抬臂 + 视觉识别，不发追踪指令）
+./scripts/start_live_track.sh --target aruco --speed-profile slow --dry-run
+
+# 四色板实机动态追踪（推荐：法兰中心对准、400 mm 黄金悬停距离、带实时标注窗口）
+./scripts/start_live_track.sh --target color --speed-profile dynamic --align tcp --tcp-z 0.0 --standoff 0.40 --show
+
+# 二维码 ArUco 582 实机动态追踪（290 mm 悬停，带实时标注窗口）
+./scripts/start_live_track.sh --target aruco --speed-profile dynamic --align tcp --tcp-z 0.0 --standoff 0.29 --show
+
+# 单独平稳回居中就绪位 [0, 57.3°, -54.4°, 0, 37.2°, 0]
+./scripts/go_ready.sh
+```
+
+常用参数：`--tcp-z 0.1358`（安装夹爪/销钉后按实测法兰到销尖长度填写）、`--align camera`（相机光心对准）、`--speed-profile slow|dynamic`、`--controller decoupled|smooth|dynamic`、`--no-lift`（已在就绪位时跳过抬臂）、`--with-depth`（启用深度对齐校验）。离线合成闭环回归：`ROS_DOMAIN_ID=98 ROS_LOCALHOST_ONLY=1 python3 -B tests/regression/live_track_ros.py`。
+
 <a id="data"></a>
 ## 5 拍照、记录、回放和遮挡
 

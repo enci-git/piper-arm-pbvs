@@ -25,6 +25,9 @@ setup(
     entry_points={
         'console_scripts': [
             'pbvs_runtime = piper_pbvs_ctrl.runtime:main',
+            'pbvs_live_bridge = piper_pbvs_ctrl.live_bridge:main',
+            'pbvs_live_track = piper_pbvs_ctrl.live_track:main',
+            'pbvs_live_vision = piper_pbvs_ctrl.live_vision:main',
             'pbvs_node = piper_pbvs_ctrl.pbvs_node:main',
             'sim_plant_node = piper_pbvs_ctrl.sim_plant_node:main',
             'aruco_target_node = piper_pbvs_ctrl.aruco_target_node:main',
