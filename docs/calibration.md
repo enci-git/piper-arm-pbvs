@@ -1,8 +1,28 @@
-# 手眼、工具和目标几何
+# 手眼标定、工具 TCP 与目标几何
 
-1. 记录 D435 序列号、支架、分辨率和镜头。比对 /camera/camera/color/camera_info 与 piper_ws/camera_vision/config/rgb-1280x720.json 中 width、height、k、d、model。换机或分辨率不同不能直接复用；保存新的 JSON 到独立名称，用 --calibration 指定。确认畸变模型、原图与去畸变状态。用独立距离及棋盘验证重投影与深度尺度。16UC1 当前乘 0.001，32FC1 按米，其他编码无效。
-2. 四色板参数 --width-mm、--height-mm 是红绿蓝黄四个标记的横纵中心间距，不是板外框、销径或孔径。原模型 114 × 80 mm，按实测输入。记录孔中心相对标记原点的偏移、孔径、销径、公差及可用间隙。本版只追踪标记定义的原点；孔不在该点时必须先验证偏移转换。未实现直径补偿、接触或插入，不要用直径替换中心距。
-3. 手眼方向为基座←link6(q曝光) × link6←彩色光学系 × 彩色光学系←板。历史 handeye_ws/calibrations/piper_d435_eih.calib 是 link6←camera_link，影子加载器会追加固定光学变换；核对实际 TF，避免重复应用。备份中的样本一致性 RMS 15.57 mm/2.38° 不能证明销尖准确度。采集方法可参考[历史记录](HANDEYE.md)，旧 URDF 和域 0 命令不属于本次运行入口。
-4. 新标定需在独立许可下使用覆盖不同姿态的有效样本。保留训练与留出姿态、时间同步记录和板尺寸。确认每个已知固定点在基座下的位置分散和旋转误差，用未参与求解的姿态复核。无授权时只使用历史样本离线复算。控制配置 flange_from_optical 必须是 link6←彩色光学系的 4×4 齐次矩阵，平移 m，末行 [0,0,0,1]。无参数回退。
-5. 工具端由 link6←TCP 的 tcp_m 和 tcp_rpy 定义。对固定基准点采用不同姿态记录法兰 Rᵢ、pᵢ，求解 Rᵢ·tcp_m + pᵢ = 固定点，检查留出姿态残差；用独立方向基准确定工具轴。旧 Z=0.1358 m 仅为模型值。alignment 在板局部负 Z 方向悬停，影子和仿真均为 0.29 m。工具姿态使用板姿态乘光学系到工具的相对旋转。旧模式的正 Z 和绕 X 转 π 只用于历史对照。必须验证实际点序与法向。相机居中不能替代 TCP 对准。
-6. 更换工具、相机、固件或模型时旧授权失效，应撤销现场许可并重新验证。记录内参、模型及参数文件哈希，不覆盖旧文件。只读时用 `ros2 run tf2_ros tf2_echo camera_link camera_color_optical_frame` 检查实际 TF；如果没有该帧先检查相机命名。影子入口只接受已登记的文件摘要。旧版 d1ec9f84… 为 camera_link，PARK 版 d2233e89… 已是 camera_color_optical_frame，不能重复变换。控制还要核对现场批准的 calibration_sha256 及 flange_from_optical，未填写摘要的旧配置仅匹配历史版本。文件摘要用于识别版本，不能证明标定精度。仿真单独使用 pbvs_sim/sim_mount.calib，禁止将其作为现场备用标定。
+2026-12-30 · 标定命令见 [TUTORIAL.md §6](../TUTORIAL.md#calib)
+
+## 1. 当前生效的实机手眼标定
+
+- **生效文件**：[handeye_ws/calibrations/piper_d435_eih.calib](../handeye_ws/calibrations/piper_d435_eih.calib)（已同步至 `~/.ros2/easy_handeye2/calibrations/piper_d435_eih.calib`）
+- **坐标系方向**：`link6 ← camera_color_optical_frame`（已在彩色光学系下直接表达，`handeye_loader.py` 加载时**不再**重复右乘 `camera_link → optical` 变换）
+- **标定数据与结果（2026-12-29）**：
+  - 使用 [start_handeye_calib.sh](../scripts/start_handeye_calib.sh) `--auto` 在 57 cm（12 组）与 38 cm（15 组）两个固定棋盘格位置（`11×8` 内角点 / `12×9` 方格、`15.0 mm`）采集共 **27 组**静止同步样本，采用与实机 `S-V1.5-8` 固件一致的 `PiperKinematics(kinematic_model='pre_1_6_3')` 正运动学（与官方 `piper_sdk.CalFK(dh_is_offset=0)` 一致至 `< 0.08 mm / 0.001°`）。
+  - 经 `JOINT_OFFSET_LM` 跨距离联合优化，得出高精度外参：
+    - **平移**：`xyz = [-50.21, +30.97, +62.02] mm`
+    - **旋转**：`rpy = [+0.41°, +0.84°, -89.94°]`（精准贴合 `-90°` 机械安装）
+    - **一致性 RMS**：旋转 `0.60°`，位置 `5.35 mm`（38 cm 处 `4.55 mm / 0.59°`）
+- **硬件零偏诊断发现**：两轮独立数据集交叉验证一致表明，当前这台 PiPER 存在约 **`J3 ≈ -3.22°`、`J5 ≈ +3.40°`** 的机械零点偏移（与断电静置在机械限位时读出 `J3 = +4.24°` 吻合）。普通刚体手眼求解会被该零偏带偏 5° 与 15–50 mm；若后续用松灵官方工具重标硬件机械零点，再重跑一次 `--auto` 标定可将位置一致性 RMS 进一步压至 `1–2 mm`。
+- **历史备份**：旧标定自动备份在 `handeye_ws/runtime/backups/`；历史 26 组旧样本保留在 `~/.ros2/easy_handeye2/samples/` 仅供追溯。
+- **仿真隔离**：Gazebo 固定使用 [piper_ws/pbvs_sim/sim_mount.calib](../piper_ws/pbvs_sim/sim_mount.calib)，更新实机标定不会影响仿真。
+
+## 2. 工具端 TCP 偏置
+
+- 工具端由 `link6 ← TCP` 定义，目前实机裸法兰测试使用 `--align tcp --tcp-z 0.0`。
+- 安装夹爪或标定销钉后，不要直接沿用模型参考值 `0.1358 m`：固定一个空间基准尖点，令销尖以至少 6–8 个不同姿态轻触同一点，记录法兰 `(R_i, p_i)` 并求解最小二乘方程 `R_i · tcp_m + p_i = p_fixed`，核对留出姿态残差后将实测值填入 `--tcp-z`。
+
+## 3. 目标板与相机内参规范
+
+1. **四色板**：`--width-mm`（默认 `114`）与 `--height-mm`（默认 `80`）为红、绿、蓝、黄四个色块**中心间距**（顺时针左上起：红→绿→蓝→黄），不是外框宽度，也不是销径或孔径。若装配圆孔中心相对四色中心存在偏置，须实测并在控制目标中显式补偿。
+2. **ArUco 582**：使用 `DICT_ARUCO_ORIGINAL`，`--width-mm / --height-mm` 为黑色外框实测边长（当前 `50 mm`）。
+3. **相机内参**：`live_vision.py` 与 `handeye_calib.py` 均直接订阅 D435 实时发布的 `/camera/camera/color/camera_info`（与当前分辨率自动一致），更换相机支架或松动重装后须重新执行手眼标定。

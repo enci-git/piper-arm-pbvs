@@ -2,11 +2,8 @@
 
 [面板、自动验收和复算](../../TUTORIAL.md#gazebo) · [训练与导出](../../TUTORIAL.md#model)
 
-从项目根目录运行 `./scripts/simulation.sh panel`。域 74，端口 11375。不要同时启动旧版脚本。
+从项目根目录运行 `./scripts/simulation.sh panel`（ROS 域 74，端口 11375），每次只运行一种模式。
 
-机身和背板沿夹爪开合方向居中（link6 的 Y=0）。按照片估算机身前面中心为
-[−59, 0, 67] mm。连接臂、托板、背板和螺钉仅用于显示，不计入动力学或碰撞验收。
-Gazebo 的通用 RGB-D 传感器使用仓库手眼标定换算出的彩色光学系，光心约为
-[−60.81, 31.07, 62.43] mm。启动器将标定备份复制到独立运行目录，哈希不符时停止。
-加载 ROS 和 runtime 环境后，在本目录用系统 Python 执行
-`python3 -B -m unittest check_scene check_panel check_servo` 检查安装和伺服。
+- 相机机身和背板沿夹爪开合方向居中（`link6` 的 `Y = 0`），仅用于视觉显示，不计入动力学或碰撞验收。
+- Gazebo 腕部相机独立使用本目录下的固定标定 [sim_mount.calib](sim_mount.calib)，与实机手眼标定解耦。
+- 加载 ROS 与 `piper_ws/runtime/install` 环境后，在本目录执行 `python3 -B -m unittest check_scene check_panel` 验证场景与面板逻辑。

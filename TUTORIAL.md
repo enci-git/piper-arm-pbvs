@@ -333,20 +333,22 @@ mkdir -p records
 <a id="calib"></a>
 ## 6 标定和独立识别
 
-### 6.1 复用当前手眼参数
+### 6.1 当前生效的手眼标定
 
-日常无需重标。核对相机与工具未重新安装，检查两份文件摘要均为 d1ec9f8483a19459b315523f95de8a13347287a635729d5e680ace3a2156b52d。加载器已经补过一次光学转换。下列检查只读取文件。
+实机默认读取 [handeye_ws/calibrations/piper_d435_eih.calib](handeye_ws/calibrations/piper_d435_eih.calib)（2026-12-29 基于 `pre_1_6_3` 正运动学与 27 组 11×8@15 mm 棋盘格样本经 `JOINT_OFFSET_LM` 求解，已在彩色光学系下表达，平移 `[-50.21, +30.97, +62.02] mm`、旋转 `[+0.41°, +0.84°, -89.94°]`、旋转 RMS `0.60°`）。只读核对加载矩阵：
 
 ```bash
 cd /home/fec/piper-vision-servo
 source piper_ws/runtime/install/setup.bash
 python3 - <<'PY'
 from piper_pbvs_ctrl.handeye_loader import load_flange_from_camera
-print(load_flange_from_camera('handeye_ws/calibrations/piper_d435_eih.calib'))
+mat, desc = load_flange_from_camera('handeye_ws/calibrations/piper_d435_eih.calib')
+print(desc)
+print(mat)
 PY
 ```
 
-平移约为 [−60.81, 31.07, 62.43] mm。历史样本一致性 RMS 15.57 mm 和 2.38°，实际销尖偏差仍需测量。TCP 标定方法见[几何说明](docs/calibration.md)。
+标定原理、硬件零偏说明与 TCP 实测方法见[手眼与几何说明](docs/calibration.md)。
 
 ### 6.2 ArUco 与棋盘格识别
 
@@ -366,26 +368,29 @@ mkdir -p piper_ws/camera_vision/records
 ./scripts/observe_vision.sh --board 11 8 --square-mm 15 --seconds 60
 ```
 
-### 6.3 一键高精度只读手眼标定（推荐）
+### 6.3 一键高精度手眼标定（推荐）
 
-使用 [start_handeye_calib.sh](scripts/start_handeye_calib.sh) 完成一键采集、求解与安全应用：
-- **严格只读 CAN**（`ConnectPort(piper_init=False)`，绝不上电或发送运动指令）；直接使用与 `live_track.py` 一致的 `PiperKinematics(pre_1_6_3)` 正运动学，无需额外开启 `robot_state_publisher` 或 TF 节点，消除 `piper_description.urdf`（`S-V1.6-3`）带来的约 10 mm Z 轴偏差。
-- 默认适配 **12×9 方格（11×8 内角点）、15 mm** 棋盘格（如实测为 12×9 内角点，界面会自动提示并可传 `--cols 12 --rows 9`）。
-- 求解器同时对比 `TSAI / PARK / HORAUD / ANDREFF / DANIILIDIS` 并执行 **2D 重投影联合优化（`BUNDLE_LM`）**、留出交叉验证与离群样本检测。
+使用 [start_handeye_calib.sh](scripts/start_handeye_calib.sh) 完成采集、求解与安全应用：
+- 直接使用与实机一致的 `PiperKinematics(pre_1_6_3)` 正运动学，消除旧 URDF（`S-V1.6-3`）带来的约 10 mm Z 轴偏差；
+- 默认适配 **12×9 方格（11×8 内角点）、15 mm** 棋盘格（如实测为 12×9 内角点，界面会自动提示改传 `--cols 12 --rows 9`）；
+- 支持两种采集方式：**手动只读拖动**（`ConnectPort(piper_init=False)` 不上电）与 **`--auto` 保持使能低速球面轨迹自动拍照**（零手抖、零垂臂，按 `G` 启动、按 `Q` 随时停稳）；
+- 求解器同时对比 `TSAI / PARK / HORAUD / ANDREFF / DANIILIDIS`、2D 重投影联合优化（`BUNDLE_LM`）及硬件零偏联合补偿（`--fit-joint-offsets` / `JOINT_OFFSET_LM`）。
 
 ```bash
 # 1. 离线检查（不打开相机或 CAN）
-./scripts/start_handeye_calib.sh --check
+./scripts/start_handeye_calib.sh --auto --check
 
-# 2. 接好相机与 CAN，固定棋盘格不动，启动一键可视化只读采集
-#    拖动示教自由改变机械臂位置与俯仰/偏航/翻滚姿态（推荐 20-25 组，三轴转角跨度均 ≥ 25°）
-#    松手停稳约 1 秒待画面显示绿色 STILL 与 OK 后，按 [空格] 保存；[D] 撤销，[S] 实时预解算，[Q] 结束并求解
+# 2. 方式 A：严格只读手动拖动采集（适合示教模式手动摆 20-25 个姿势）
 ./scripts/start_handeye_calib.sh --cols 11 --rows 8 --square-mm 15
 
-# 3. 如有个别手抖离群样本，可离线自动剔除重算（将路径替换为实际生成目录）
-./scripts/start_handeye_calib.sh --solve handeye_ws/runtime/calib_YYYYMMDD-HHMMSS --drop-outliers
+# 3. 方式 B（推荐）：保持当前已使能就绪位，先零运动预览，确认棋盘格位于 32-45 cm 画面中央后按 [G] 低速自动多角度拍照
+./scripts/start_handeye_calib.sh --auto --cols 11 --rows 8 --square-mm 15
 
-# 4. 确认训练/留出验证 RMS 与 2D 重投影误差满意后，备份原标定并应用新标定
+# 4. 离线求解（单目录支持 --drop-outliers；多组不同距离目录可联合 --fit-joint-offsets 补偿硬件零偏）
+./scripts/start_handeye_calib.sh --solve handeye_ws/runtime/calib_YYYYMMDD-HHMMSS --drop-outliers
+./scripts/start_handeye_calib.sh --solve handeye_ws/runtime/calib_dir1 handeye_ws/runtime/calib_dir2 --fit-joint-offsets
+
+# 5. 确认精度满意后，自动备份旧文件并写入生效
 ./scripts/start_handeye_calib.sh --apply handeye_ws/runtime/calib_YYYYMMDD-HHMMSS
 ```
 
@@ -412,14 +417,22 @@ python3 -m venv --system-site-packages "$work/venv"
 ```
 
 <a id="debug"></a>
-## 8 故障定位与结果索引
+## 8 故障排查与结果索引
 
-| 现象 | 优先排查 |
-|---|---|
-| 找不到包、启动旧节点 | 新终端加载 `piper_ws/runtime/install`，检查 `ros2 pkg prefix piper_pbvs_ctrl` |
-| 仿真启动失败 | 查看 RUN 下的 `sim.log`、桌面显示、端口 11375 和域 74，不要跨模式混跑 |
-| 实机视觉掉帧或误检 | 使用 `start_live_track.sh --show` 检查是否命中 RTX 3060 CUDA、纯 RGB 60 Hz 及四色绿框 |
-| 独占锁冲突 | 检查是否有未退出的 `start_live_track.sh` / `go_ready.sh` 占用 `/tmp/piper-pbvs-owner.lock` |
-| 论文统计 | [逐次结果](docs/regression/accept-20261216.txt) 和 [实验摘要](docs/WORKLOG_PBVS_REAL.md)。不要混用仿真、理想闭环和实测数据 |
+出现异常运动时请立即按物理急停或 `Ctrl+C` 停止脚本。
 
-补充资料见[参数表](docs/parameter_tuning.md)、[故障表](docs/troubleshooting.md)和[系统架构](docs/architecture.md)。
+| 现象 | 首先检查 | 恢复原则 |
+|---|---|---|
+| `ros2` 找不到 `pbvs_live_*` | `ros2 pkg prefix piper_pbvs_ctrl`，确认加载 `piper_ws/runtime/install` | 新终端运行 `./scripts/build_runtime.sh` 并重新 `source` |
+| 仿真启动前退出 | `xdpyinfo`、端口 11375、域 74 残留进程与锁 | 正常关闭旧仿真会话，不跨模式混跑 |
+| 面板显示已到边界 / 无仿真画面 | 组合倾角是否触及逆解余量；`rqt_image_view` 域 74 与 `/pbvs/camera/image_raw` | 松开按键或按 `R` 回中；查看 RUN 目录 `sim.log` |
+| `CUDA provider unavailable` | `nvidia-smi` 与 `piper_ws/pbvs_sim/runtime/ort-gpu` | 先切 CPU 对照；勿在同一环境混装 CPU 与 GPU 版 ORT |
+| D435 开启深度报错或跌至 ~5 Hz | `Depth stream start failure`、USB 3.0 带宽与供电 | `start_live_track.sh` 默认 60 Hz 纯 RGB；仅确认 USB 3.0 稳定且确需深度校验时才加 `--with-depth` |
+| 四色板把深色背景误检为目标 | 运行 `start_live_track.sh --show` 观察绿框与四色角点 | 确认运行最新 `pbvs_live_vision`（Top-6 候选 + 四色 HSV + 中心黑底校验）与 CUDA；悬停距保持 `0.38–0.42 m` |
+| 实机重连瞬间机械臂轻微下坠 | 确认 CAN 桥接是否在已使能状态下重发 `MotionCtrl_1` | 统一使用 `pbvs_live_bridge` / `go_ready.sh`（检测到已处于 `CAN_CTRL` 且 6 轴已使能时自动跳过 `MotionCtrl_1`） |
+| 向下追踪容易掉目标 | 检查 `--standoff` 与速度档 | 裸法兰 `--align tcp --tcp-z 0.0` 推荐 `--standoff 0.38`（ArUco）或 `0.40`（四色板），留足底边视野，并启用 `--speed-profile dynamic` |
+| 独占锁被占用（`/tmp/piper-pbvs-owner.lock`） | 检查是否有未退出的 `start_live_track.sh` / `go_ready.sh` / `start_handeye_calib.sh` | 先正常结束已有进程，保证总线上仅有一个 CAN 控制主站 |
+| 手眼对准存在偏置或标定残差偏大 | 检查相机支架是否松动、`tcp_z` 实测值与机械零偏 | 用 `start_handeye_calib.sh --auto` 重标并支持 `--fit-joint-offsets`，详见 [docs/calibration.md](docs/calibration.md) |
+| 论文统计引用 | [仿真逐次验收](docs/regression/accept-20261216.txt) 与 [实验记录](docs/WORKLOG_PBVS_REAL.md) | 严格区分 Gazebo 仿真、理想闭环与实机实测数据 |
+
+更多系统架构与参数表见 [docs/architecture.md](docs/architecture.md)，标定与几何定义见 [docs/calibration.md](docs/calibration.md)。
